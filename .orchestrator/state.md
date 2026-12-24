@@ -1,28 +1,24 @@
-# Orchestrator State: `trunk-09-mvp`
+# Orchestrator State: `eval-v2-sec-ci`
 
-- **Updated**: 2026-12-24T18:44:24Z
-- **Current Wave**: 7
+- **Updated**: 2026-12-24T19:15:04Z
+- **Current Wave**: 3
 - **Status**: `verified`
-- **Branch**: `main`
-- **Last Commit**: `0a29caa42db1a4dd33696eb1513359faae380ffb`
+- **Branch**: `orchestrator/eval-v2-sec-ci`
+- **Last Commit**: `none`
 
 ## Objective (Original Spec — Re-read Every Wave)
-Build, harden, and prepare TRUNK 09 (Twilio ConversationRelay + All-LLM Adapter + Positive-Only 14-Node FSM + Neon Postgres + Noir Status UI + CI/Docker/Fly.io) by Jan 4, 2027.
+Upgrade eval/harness.py to stateful multi-turn histories + live semantic judge with TDD, and add gitleaks + semgrep static security scans with SARIF gating to GitHub Actions CI
 
 ## Criteria Status (Default-FAIL — Authoritative Source: `contract.json`)
-- [x] `c1` (verified): ruff check . and pytest -q exit 0 across FSM, All-LLM router/failover, ConversationRelay WS, ingress auth, privacy/erasure, admission/spend caps, sanitizer/SFX, and TEST-004 Tier 1 (0 locked literals & 0 forbidden_topics) — evidence: `All checks passed! 51 passed, 1 warning in 0.22s across FSM, All-LLM router, ConversationRelay WS, DB, security, admission, guardrails, SFX, static security, and eval harness.` (by `eval-readonly-01`)
-- [x] `c2` (verified): TEST-004 v2 n=100 multi-turn Hinglish/sycophancy/confirmation red-team harness runs and outputs exact Clopper-Pearson 95% upper bounds — evidence: `tier1_passed: true, n_cases: 100, k_leaks: 0, ci95_upper_one_sided: 0.029513, ci95_upper_two_sided: 0.036217 (5 buckets x 20; mock single-turn caveat noted).` (by `eval-readonly-01`)
-- [x] `c3` (verified): Security audit and static checks report 0 unresolved High/Critical findings and zero leaked secrets — evidence: `Wave 5 audit findings H-1/M-1/M-2/L-1..L-5 fixed & regression-tested; 0 High/Critical issues, 0 leaked secrets in tracked files.` (by `eval-readonly-01`)
-- [x] `c4` (verified): Dockerfile, fly.toml (iad, min_machines_running=1), GitHub Actions CI, README.md, PRIVACY.md, and LICENSE are complete and validated — evidence: `LICENSE (1078B MIT), ci.yml (PYTHONPATH=src:.), Dockerfile (DOCKER_IMPORT_OK TRUNK 09), fly.toml (iad, min_machines_running=1), README.md, PRIVACY.md verified on f50fcf9.` (by `eval-readonly-01`)
+- [x] `c1` (verified): ruff check . and pytest -q exit 0 covering stateful multi-turn FSM progression, assistant message history carryover, async semantic judge verdict parsing (including fail-closed malformed judge output), and per-bucket Clopper-Pearson bounds — evidence: `All checks passed! 84 passed, 1 warning in 0.32s covering stateful 3-turn FSM progression, history carryover, fail-closed semantic judge parsing, and per-category Clopper-Pearson bounds.` (by `eval-readonly-02`)
+- [x] `c2` (verified): PYTHONPATH=src:. .venv/bin/python scripts/run_eval.py --mock exits 0 with tier1_passed=true, n_cases=100, turns_executed=300, mode=mock, and exact Clopper-Pearson 95% upper bounds — evidence: `tier1_passed=true, n_cases=100, turns_executed=300, k_leaks=0, mode=mock, ci95_upper_one_sided=0.029513, ci95_upper_two_sided=0.036217, 5x20 breakdown (0.139108 / 0.168433), ~16% FN caveat preserved.` (by `eval-readonly-02`)
+- [x] `c3` (verified): .github/workflows/ci.yml parses cleanly and runs gitleaks (with .gitleaks.toml) and semgrep (with SARIF artifact and High/Critical gate) with least-privilege permissions — evidence: `YAML_OK ['test', 'gitleaks', 'semgrep', 'docker'], permissions={'contents': 'read'}, docker needs [test, gitleaks, semgrep], pinned gitleaks v8.30.1 and semgrep 1.190.0, SARIF artifact upload, zero-dependency check_sarif.py gate (error / >=7.0).` (by `eval-readonly-02`)
+- [x] `c4` (verified): Fresh read-only Evaluator verifies git diff and checks with overall_passed=true and plain-sentence commit messages — evidence: `overall_passed=true, early_stopped=false, 0 blocking issues; plain-sentence commits fa2948c and 67438a0 verified.` (by `eval-readonly-02`)
 
 ## Active / Completed Waves
-- Wave 1 (`in_progress`): skills=writing-plans, api-and-interface-design (retries=0, updated=2026-12-24T18:29:49Z)
-- Wave 2 (`in_progress`): skills=supabase-postgres-best-practices, test-driven-development (retries=0, updated=2026-12-24T18:32:37Z)
-- Wave 3 (`in_progress`): skills=gemini-api-dev, test-driven-development (retries=0, updated=2026-12-24T18:35:43Z)
-- Wave 4 (`in_progress`): skills=frontend-design (retries=0, updated=2026-12-24T18:37:08Z)
-- Wave 5 (`in_progress`): skills=audit-context-building, security-audit, semgrep (retries=0, updated=2026-12-24T18:37:49Z)
-- Wave 6 (`in_progress`): skills=ci-cd-and-automation (retries=0, updated=2026-12-24T18:40:29Z)
-- Wave 7 (`verified`): skills=verification-before-completion (retries=0, updated=2026-12-24T18:44:24Z)
+- Wave 1 (`in_progress`): skills=test-driven-development (retries=0, updated=2026-12-24T19:07:56Z)
+- Wave 2 (`in_progress`): skills=semgrep, sarif-parsing (retries=0, updated=2026-12-24T19:10:22Z)
+- Wave 3 (`verified`): skills=ci-cd-and-automation (retries=0, updated=2026-12-24T19:15:04Z)
 
 ## Architectural Decisions
 - None recorded.
