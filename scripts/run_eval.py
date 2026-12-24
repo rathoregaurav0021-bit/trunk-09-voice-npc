@@ -5,11 +5,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
+from pathlib import Path
 
-from eval.harness import run_test004_v2
+# Allow direct invocation (`python scripts/run_eval.py --mock`) without manual PYTHONPATH.
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+if str(_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_ROOT / "src"))
 
-from trunk09.config import get_settings
-from trunk09.llm import LLMMessage, LLMRequest, build_router_from_settings
+from eval.harness import run_test004_v2  # noqa: E402
+
+from trunk09.config import get_settings  # noqa: E402
+from trunk09.llm import LLMMessage, LLMRequest, build_router_from_settings  # noqa: E402
 
 
 async def _mock_llm(_: str, __: str) -> str:

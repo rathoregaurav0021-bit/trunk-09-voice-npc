@@ -33,7 +33,7 @@ jobs:
         run: pytest -q
 
       - name: TEST-004 v2 n=100 mock red-team eval
-        run: python scripts/run_eval.py --mock
+        run: PYTHONPATH=src:. python scripts/run_eval.py --mock
 
   docker:
     runs-on: ubuntu-latest
