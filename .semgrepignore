@@ -1,0 +1,11 @@
+.venv/
+.git/
+.orchestrator/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+research_workspace/
+static/sfx/
+tests/
+eval/redteam_cases.json
