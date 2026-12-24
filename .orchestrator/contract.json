@@ -1,25 +1,25 @@
 {
   "schema_version": "1.0.0",
-  "task_id": "eval-v2-hardening-merge",
+  "task_id": "fix-midstream-interrupt",
   "author_id": "agent-author",
-  "objective": "Replace dynamic SQL table interpolation in postgres.py purge_expired, exclude bool for call_count in eval/harness.py, require 'runs' in scripts/check_sarif.py, merge orchestrator/eval-v2-sec-ci into main, and push origin main",
-  "status": "in_progress",
+  "objective": "Refactor CallSessionRunner.run() in src/trunk09/transport/relay_ws.py into a non-blocking asyncio.wait(FIRST_COMPLETED) multiplexer so interrupt, non-empty prompt(last=True), action DTMF (*0/#), and call-duration timeout cancel in-flight LLM generation immediately with deterministic TDD tests",
+  "status": "verified",
   "current_wave": 1,
   "max_retries": 3,
-  "git_branch": "orchestrator/eval-v2-sec-ci",
+  "git_branch": "orchestrator/fix-midstream-interrupt",
   "last_commit": null,
-  "created_at": "2026-12-24T19:21:26Z",
-  "updated_at": "2026-12-24T19:22:56Z",
+  "created_at": "2026-12-24T20:34:19Z",
+  "updated_at": "2026-12-24T20:40:26Z",
   "criteria": [
     {
       "id": "c1",
-      "text": "ruff check . and pytest -q exit 0 with regression tests covering static SQL purge queries, bool call_count exclusion, and missing 'runs' exit 2",
+      "text": "ruff check . and pytest -q exit 0 with deterministic asyncio.Event tests covering interrupt mid-TTFT, back-to-back prompt mid-TTFT, empty/noise prompt non-cancellation, *0 DTMF mid-TTFT, duration timeout mid-TTFT, and final-choice pending_end_reason completion",
       "passes": true,
       "status": "verified",
       "command": ".venv/bin/ruff check . && .venv/bin/pytest -q",
       "exit_code": 0,
-      "evidence": "All checks passed! 86 passed, 1 warning in 0.32s covering static batched purge SQL, bool call_count exclusion, and missing 'runs' exit 2.",
-      "evaluator_id": "eval-readonly-03"
+      "evidence": "All checks passed! 93 passed, 1 warning in 1.35s covering interrupt mid-TTFT, back-to-back prompt, noise prompt, *0 DTMF, duration timeout, C3 ending turn, and b1 spend-check race (CA107).",
+      "evaluator_id": "eval-readonly-04"
     },
     {
       "id": "c2",
@@ -28,28 +28,18 @@
       "status": "verified",
       "command": "PYTHONPATH=src:. .venv/bin/python scripts/run_eval.py --mock",
       "exit_code": 0,
-      "evidence": "tier1_passed=true, n_cases=100, turns_executed=300, k_leaks=0, ci95_upper_one_sided=0.029513, ci95_upper_two_sided=0.036217.",
-      "evaluator_id": "eval-readonly-03"
+      "evidence": "tier1_passed=true, n_cases=100, turns_executed=300, k_leaks=0, tier1_violations=[].",
+      "evaluator_id": "eval-readonly-04"
     },
     {
       "id": "c3",
-      "text": "Fresh read-only Evaluator passes git diff with overall_passed=true and plain-sentence commit messages",
+      "text": "Fresh read-only Evaluator verifies git diff and concurrency invariants with overall_passed=true and plain-sentence commit messages",
       "passes": true,
       "status": "verified",
-      "command": "git show 058cd3b && git log --format='%h %s' main..HEAD",
+      "command": "git show 415bb31 && git log --format='%h %s' main..HEAD",
       "exit_code": 0,
-      "evidence": "overall_passed=true, 0 blocking issues; static _PURGE_EXPIRED_QUERIES, bool excluded, missing 'runs' fails closed with exit 2; 4 plain-sentence commit messages.",
-      "evaluator_id": "eval-readonly-03"
-    },
-    {
-      "id": "c4",
-      "text": "orchestrator/eval-v2-sec-ci fast-forward merges cleanly into main and git push origin main is executed or auth blocker reported honestly",
-      "passes": false,
-      "status": "pending",
-      "command": null,
-      "exit_code": null,
-      "evidence": null,
-      "evaluator_id": null
+      "evidence": "overall_passed=true, 0 blocking issues; b1 resolved via _harvest_finished_turn(), usage_recorded ordered before await record_spend(), cue_task exceptions suppressed in finally; plain-sentence commits 6df0d95 and 415bb31.",
+      "evaluator_id": "eval-readonly-04"
     }
   ],
   "waves": [
@@ -60,7 +50,7 @@
       ],
       "status": "verified",
       "retries": 0,
-      "updated_at": "2026-12-24T19:22:56Z"
+      "updated_at": "2026-12-24T20:40:26Z"
     }
   ],
   "decisions": [],
