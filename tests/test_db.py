@@ -105,3 +105,43 @@ async def test_postgres_store_falls_back_gracefully_on_connect_error() -> None:
     exp = datetime.now(UTC) + timedelta(minutes=2)
     assert not await repo.claim_initial(jti, call, sess, exp)
     assert not await repo.verify_reconnect(jti, call, sess, 1)
+
+
+async def test_postgres_purge_expired_uses_static_batched_queries() -> None:
+    src = Path("src/trunk09/db/postgres.py").read_text(encoding="utf-8")
+    assert 'f"DELETE FROM {' not in src
+    assert "# nosemgrep" not in src
+
+    executed_queries: list[str] = []
+    tags = iter(["DELETE 1000", "DELETE 2", "DELETE 5", "DELETE 0"])
+
+    class _FakeConn:
+        async def execute(self, query: str) -> str:
+            executed_queries.append(query)
+            return next(tags)
+
+    class _AcquireCtx:
+        async def __aenter__(self) -> _FakeConn:
+            return _FakeConn()
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    class _FakePool:
+        def acquire(self) -> _AcquireCtx:
+            return _AcquireCtx()
+
+    repo = PostgresStore("postgresql://invalid:invalid@127.0.0.1:5432/none")
+    repo._pool = _FakePool()  # type: ignore[assignment]
+
+    deleted = await repo.purge_expired()
+    assert deleted == 1007
+    assert len(executed_queries) == 4
+    # First table looped after DELETE 1000 until DELETE 2 (< 1000)
+    assert executed_queries[0] == executed_queries[1]
+    assert "DELETE FROM caller_state " in executed_queries[0]
+    assert "DELETE FROM call_metrics " in executed_queries[2]
+    assert "DELETE FROM jwt_nonces " in executed_queries[3]
+    for query in executed_queries:
+        assert "WHERE ctid IN" in query
+        assert "LIMIT 1000" in query

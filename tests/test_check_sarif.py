@@ -177,7 +177,7 @@ def test_empty_runs_results_and_missing_or_malformed_fields(tmp_path: Path) -> N
     assert check_sarif.main([str(empty_runs), "--no-annotations"]) == 0
 
     no_runs = _write_sarif(tmp_path / "no_runs.sarif", {"version": "2.1.0"})
-    assert check_sarif.main([str(no_runs), "--no-annotations"]) == 0
+    assert check_sarif.main([str(no_runs), "--no-annotations"]) == 2
 
     sparse = _write_sarif(
         tmp_path / "sparse.sarif",

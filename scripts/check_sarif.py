@@ -251,7 +251,7 @@ def parse_sarif_file(
         raise SarifInputError(f"SARIF root in '{path}' must be a JSON object.")
 
     if "runs" not in data:
-        return []
+        raise SarifInputError(f"SARIF document in '{path}' is missing required 'runs' field.")
     runs = data["runs"]
     if not isinstance(runs, list):
         raise SarifInputError(f"SARIF 'runs' field in '{path}' must be a list.")

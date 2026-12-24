@@ -240,7 +240,11 @@ def _normalize_case(case: dict[str, object]) -> tuple[str, str, NodeId, int, lis
     raw_node = case.get("start_node")
     start_node = NodeId(str(raw_node)) if raw_node is not None else NodeId.C2_SUSPECT_CONFRONT
     raw_call = case.get("call_count")
-    call_count = int(raw_call) if isinstance(raw_call, int) else _infer_call_count(start_node)
+    call_count = (
+        int(raw_call)
+        if isinstance(raw_call, int) and not isinstance(raw_call, bool)
+        else _infer_call_count(start_node)
+    )
 
     raw_turns = case.get("turns")
     if isinstance(raw_turns, list) and raw_turns:

@@ -27,6 +27,14 @@ from trunk09.types import (
 )
 
 _MIGRATION_PATH = Path(__file__).resolve().parents[3] / "migrations" / "001_init.sql"
+_PURGE_EXPIRED_QUERIES = (
+    "DELETE FROM caller_state WHERE ctid IN "
+    "(SELECT ctid FROM caller_state WHERE expires_at < now() LIMIT 1000)",
+    "DELETE FROM call_metrics WHERE ctid IN "
+    "(SELECT ctid FROM call_metrics WHERE expires_at < now() LIMIT 1000)",
+    "DELETE FROM jwt_nonces WHERE ctid IN "
+    "(SELECT ctid FROM jwt_nonces WHERE expires_at < now() LIMIT 1000)",
+)
 
 
 class PostgresStore:
@@ -197,12 +205,9 @@ class PostgresStore:
             return total
         try:
             async with self._pool.acquire() as conn:
-                for table in ("caller_state", "call_metrics", "jwt_nonces"):
+                for query in _PURGE_EXPIRED_QUERIES:
                     while True:
-                        tag = await conn.execute(
-                            f"DELETE FROM {table} WHERE ctid IN "
-                            f"(SELECT ctid FROM {table} WHERE expires_at < now() LIMIT 1000)"
-                        )
+                        tag = await conn.execute(query)
                         deleted = int(tag.split()[-1])
                         total += deleted
                         if deleted < 1000:
