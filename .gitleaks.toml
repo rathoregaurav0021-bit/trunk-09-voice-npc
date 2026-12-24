@@ -1,0 +1,10 @@
+title = "TRUNK 09 gitleaks configuration"
+
+[allowlist]
+description = "Ignore unit-test placeholder tokens and research archives"
+paths = [
+  '''research_workspace/''',
+  '''tests/conftest\.py''',
+  '''\.env\.example''',
+]
+

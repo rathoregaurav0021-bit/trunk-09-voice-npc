@@ -4,12 +4,12 @@
   "author_id": "agent-author",
   "objective": "Build, harden, and prepare TRUNK 09 (Twilio ConversationRelay + All-LLM Adapter + Positive-Only 14-Node FSM + Neon Postgres + Noir Status UI + CI/Docker/Fly.io) by Jan 4, 2027.",
   "status": "in_progress",
-  "current_wave": 5,
+  "current_wave": 6,
   "max_retries": 3,
   "git_branch": "main",
-  "last_commit": "1fd8c3c506614e9df7ec986ad28b8e194ad69e74",
+  "last_commit": "857a200fc00b17a918f04c50e036bd5fb9ce1050",
   "created_at": "2026-12-24T18:29:49Z",
-  "updated_at": "2026-12-24T18:37:49Z",
+  "updated_at": "2026-12-24T18:40:29Z",
   "criteria": [
     {
       "id": "c1",
@@ -102,6 +102,15 @@
       "status": "in_progress",
       "retries": 0,
       "updated_at": "2026-12-24T18:37:49Z"
+    },
+    {
+      "wave": 6,
+      "skills": [
+        "ci-cd-and-automation"
+      ],
+      "status": "in_progress",
+      "retries": 0,
+      "updated_at": "2026-12-24T18:40:29Z"
     }
   ],
   "decisions": [],
