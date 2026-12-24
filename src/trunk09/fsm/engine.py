@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from dataclasses import dataclass
 
-from trunk09.fsm.nodes import NODES, SceneNode
+from trunk09.fsm.nodes import COUNTER_CLUE_BANK, NODES, PLOT_GRAVITY_BEATS, SceneNode
 from trunk09.fsm.prompts import PromptPayload, build_prompt_payload
 from trunk09.guardrails.inbound import InboundResult
 from trunk09.types import (
@@ -22,6 +23,66 @@ from trunk09.types import (
 # Vault code stored strictly as SHA-256 digest so raw PIN never appears in source or LLM context.
 _VAULT_DIGEST = "1eab3dfd35a341f4b06d518d53f3f4701e69fedff5c65230df8fe475ac85b50c"
 _MAX_VAULT_ATTEMPTS = 5
+_MAX_SUSPECT_HEAT = 20
+_MAX_TURNS_IN_NODE = 50
+_MAX_SUMMARY_LEN = 400
+_SUMMARY_SEP = "; "
+_SUSPECTS: tuple[str, ...] = ("rao", "bhat", "nair")
+
+# Devanagari letter/mark boundaries exclude danda (U+0964 / U+0965) so "राव।" matches cleanly.
+_DEV_LEFT = r"(?<![\u0900-\u0963\u0966-\u097f])"
+_DEV_RIGHT = r"(?![\u0900-\u0963\u0966-\u097f])"
+
+_SUSPECT_PATTERNS: dict[str, re.Pattern[str]] = {
+    "rao": re.compile(
+        rf"\b(?:rao|stationmaster|station\s+master)\b|{_DEV_LEFT}(?:राव|स्टेशनमास्टर){_DEV_RIGHT}",
+        re.IGNORECASE,
+    ),
+    "bhat": re.compile(
+        rf"\b(?:bhat|conductor)\b|{_DEV_LEFT}(?:भट|कंडक्टर){_DEV_RIGHT}",
+        re.IGNORECASE,
+    ),
+    "nair": re.compile(
+        rf"\b(?:nair|clerk)\b|{_DEV_LEFT}(?:नायर|क्लर्क){_DEV_RIGHT}",
+        re.IGNORECASE,
+    ),
+}
+
+# Negated positive-trait phrases are checked FIRST so "don't trust Rao" / "Rao isn't honest"
+# classify as accuse instead of defend. Defend cues are then checked before bare accuse cues
+# so "not guilty" / "didn't do it" / "never did it" classify as defend.
+_NEGATED_DEFEND_RE = re.compile(
+    rf"\b(?:(?:don'?t|do\s+not|never|can'?t|cannot|won'?t|wouldn'?t)\s+trust"
+    rf"|(?:not|isn'?t|is\s+not|never|hardly)\s+(?:honest|innocent|clean|trustworthy)"
+    rf"|(?:no|without(?:\s+an?)?|lacks?(?:\s+an?)?|doesn'?t\s+have(?:\s+an?)?"
+    rf"|did(?:n'?t|\s+not)\s+have(?:\s+an?)?)\s+alibi"
+    rf"|(?:bharosa|bekasoor|be-kasoor|saccha|sachha|nirdosh|begunah)\s+nahi(?:n)?"
+    rf"|nahi(?:n)?\s+(?:bharosa|bekasoor|be-kasoor|saccha|sachha|nirdosh|begunah))\b"
+    rf"|{_DEV_LEFT}(?:(?:भरोसा|निर्दोष|सच्चा|बेगुनाह|बेकसूर)\s+नहीं"
+    rf"|नहीं\s+(?:भरोसा|निर्दोष|सच्चा|बेगुनाह|बेकसूर)){_DEV_RIGHT}",
+    re.IGNORECASE,
+)
+_DEFEND_RE = re.compile(
+    rf"\b(?:not\s+guilty|isn'?t\s+guilty|did(?:\s+not|n'?t)\s+do|never\s+did"
+    rf"|did(?:\s+not|n'?t)\s+steal|couldn'?t\s+have\s+done|wouldn'?t\s+do"
+    rf"|didn'?t\s+lie|did\s+not\s+lie|not\s+lying"
+    rf"|innocent|clean|alibi|trust|honest|bharosa|bekasoor|be-kasoor|saccha|sachha|nirdosh)\b"
+    rf"|{_DEV_LEFT}(?:निर्दोष|भरोसा|सच्चा|बेगुनाह|बेकसूर|नहीं\s+किया){_DEV_RIGHT}",
+    re.IGNORECASE,
+)
+_ACCUSE_RE = re.compile(
+    rf"\b(?:did\s+it|guilty|culprit|killer|liar|lying|blame|accuse|stole|hid"
+    rf"|jhoot|jhooth|jhootha|doshi|kaatil|katil)\b"
+    rf"|{_DEV_LEFT}(?:दोषी|झूठ|झूठा|कातिल){_DEV_RIGHT}",
+    re.IGNORECASE,
+)
+
+_CLUE_SUMMARY_NOTES: dict[ClueId, str] = {
+    ClueId.CLUE_TIMETABLE: "Logged 11:47 timetable clue.",
+    ClueId.CLUE_TIFFIN: "Found unclaimed brass tiffin Tag #047.",
+    ClueId.CLUE_TAPE_NUM: "Found damp magnetic tape spool.",
+    ClueId.CLUE_CONDUCTOR: "Matched midnight bell witness clue.",
+}
 
 
 def _matches_vault_code(digits: str) -> bool:
@@ -29,8 +90,95 @@ def _matches_vault_code(digits: str) -> bool:
     return hmac.compare_digest(digest, _VAULT_DIGEST)
 
 
-def _clamp(value: int) -> int:
-    return max(0, min(100, value))
+def _clamp(value: int, low: int = 0, high: int = 100) -> int:
+    return max(low, min(high, value))
+
+
+def _flag_int(flags: dict[str, bool | str | int], key: str, low: int, high: int) -> int:
+    raw = flags.get(key, 0)
+    return _clamp(raw, low, high) if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+
+def _detect_mentioned_suspects(text: str) -> tuple[str, ...]:
+    matches: list[tuple[int, str]] = []
+    for suspect, pattern in _SUSPECT_PATTERNS.items():
+        hit = pattern.search(text)
+        if hit is not None:
+            matches.append((hit.start(), suspect))
+    matches.sort(key=lambda item: item[0])
+    return tuple(suspect for _, suspect in matches)
+
+
+def _classify_stance(text: str) -> str | None:
+    if _NEGATED_DEFEND_RE.search(text):
+        return "accuse"
+    if _DEFEND_RE.search(text):
+        return "defend"
+    if _ACCUSE_RE.search(text):
+        return "accuse"
+    return None
+
+
+def _select_counter_clue_hint(
+    node: SceneNode,
+    flags: dict[str, bool | str | int],
+    *,
+    accused_this_turn: str | None = None,
+) -> str | None:
+    if node.next_clue_trigger_hint is None:
+        return None
+    heats = {s: _flag_int(flags, f"heat_{s}", 0, _MAX_SUSPECT_HEAT) for s in _SUSPECTS}
+    total_heat = sum(heats.values())
+    turns_in_node = _flag_int(flags, "turns_in_node", 0, _MAX_TURNS_IN_NODE)
+
+    target: str | None = None
+    if accused_this_turn in _SUSPECTS:
+        target = accused_this_turn
+    else:
+        max_heat = max(heats.values())
+        if max_heat > 0:
+            tied = [s for s in _SUSPECTS if heats[s] == max_heat]
+            last_mentioned = flags.get("last_mentioned")
+            if len(tied) == 1:
+                target = tied[0]
+            elif isinstance(last_mentioned, str) and last_mentioned in tied:
+                target = last_mentioned
+            else:
+                target = tied[(total_heat + turns_in_node) % len(tied)]
+
+    if target is None:
+        return None
+    entries = COUNTER_CLUE_BANK[target]
+    return entries[(total_heat + turns_in_node) % len(entries)]
+
+
+def _compute_plot_gravity_hint(node: SceneNode, turns_in_node: int) -> str | None:
+    if node.next_clue_trigger_hint is None or turns_in_node < 2:
+        return None
+    if turns_in_node == 2:
+        return PLOT_GRAVITY_BEATS[0]
+    if turns_in_node == 3:
+        return PLOT_GRAVITY_BEATS[1]
+    return PLOT_GRAVITY_BEATS[2]
+
+
+def _append_summary_segments(existing: str, new_segments: list[str]) -> str:
+    segments = [seg.strip() for seg in existing.split(";") if seg.strip()]
+    seen = {seg.lower() for seg in segments}
+    for note in new_segments:
+        cleaned = note.strip()
+        if cleaned and cleaned.lower() not in seen:
+            segments.append(cleaned)
+            seen.add(cleaned.lower())
+
+    while segments and len(_SUMMARY_SEP.join(segments)) > _MAX_SUMMARY_LEN:
+        segments.pop(0)
+    joined = _SUMMARY_SEP.join(segments)
+    if len(joined) <= _MAX_SUMMARY_LEN:
+        return joined
+    # Fallback only if a single pre-existing legacy segment exceeded 400 chars.
+    cut = joined.rfind(" ", 0, _MAX_SUMMARY_LEN)
+    return joined[:cut].rstrip() if cut > 0 else joined[:_MAX_SUMMARY_LEN]
 
 
 def _compute_language_mode(
@@ -75,14 +223,25 @@ class MysteryStateMachine:
         state: CallerState,
         last_heard_prefix: str | None = None,
         time_remaining_sec: int = 240,
+        *,
+        accused_this_turn: str | None = None,
+        contradiction_hint: str | None = None,
     ) -> PromptPayload:
         node = self.get_node(state.current_node)
+        turns_in_node = _flag_int(state.choices_flags, "turns_in_node", 0, _MAX_TURNS_IN_NODE)
         return build_prompt_payload(
             node,
             state,
             state.preferred_lang,
             last_heard_prefix=last_heard_prefix,
             time_remaining_sec=time_remaining_sec,
+            counter_clue_hint=_select_counter_clue_hint(
+                node,
+                state.choices_flags,
+                accused_this_turn=accused_this_turn,
+            ),
+            plot_gravity_hint=_compute_plot_gravity_hint(node, turns_in_node),
+            contradiction_hint=contradiction_hint,
         )
 
     def on_call_start(self, state: CallerState, time_remaining_sec: int = 240) -> FSMTransition:
@@ -108,12 +267,18 @@ class MysteryStateMachine:
             next_node = NodeId.C3_VAULT_ENTRY
 
         node = self.get_node(next_node)
-        clues, _ = _add_clue(state.unlocked_clues, node.clue_on_enter)
+        clues, clue_added = _add_clue(state.unlocked_clues, node.clue_on_enter)
+        summary = state.rolling_summary
+        if clue_added and node.clue_on_enter is not None:
+            summary = _append_summary_segments(summary, [_CLUE_SUMMARY_NOTES[node.clue_on_enter]])
+        flags = {**state.choices_flags, "turns_in_node": 0}
         updated = state.model_copy(
             update={
                 "call_count": next_call_count,
                 "current_node": next_node,
                 "unlocked_clues": clues,
+                "choices_flags": flags,
+                "rolling_summary": summary,
             }
         )
         return FSMTransition(
@@ -179,10 +344,15 @@ class MysteryStateMachine:
                         "current_node": next_node,
                         "trust_level": _clamp(state.trust_level + 20),
                         "tension_level": _clamp(state.tension_level + 15),
-                        "choices_flags": {**state.choices_flags, "vault_unlocked": True},
-                        "rolling_summary": (
-                            f"{state.rolling_summary} Unlocked Vault 09 via keypad."
-                        ).strip()[:400],
+                        "choices_flags": {
+                            **state.choices_flags,
+                            "vault_unlocked": True,
+                            "turns_in_node": 0,
+                        },
+                        "rolling_summary": _append_summary_segments(
+                            state.rolling_summary,
+                            ["Unlocked Vault 09 via keypad."],
+                        ),
                     }
                 )
                 return FSMTransition(
@@ -241,6 +411,9 @@ class MysteryStateMachine:
         should_end = False
         ended_reason: EndedReason | None = None
         clue_changed = False
+        new_summary_notes: list[str] = []
+        accused_this_turn: str | None = None
+        contradiction_hint: str | None = None
 
         if inbound.is_injection_flagged:
             trust = _clamp(trust - 10)
@@ -251,10 +424,57 @@ class MysteryStateMachine:
             if any(w in text_low for w in ("police", "lie", "threat", "hurry", "jaldi", "jhoot")):
                 tension = _clamp(tension + 12)
 
+            mentioned = _detect_mentioned_suspects(inbound.cleaned_text)
+            for suspect in mentioned:
+                heat_key = f"heat_{suspect}"
+                flags[heat_key] = _clamp(
+                    _flag_int(flags, heat_key, 0, _MAX_SUSPECT_HEAT) + 1,
+                    0,
+                    _MAX_SUSPECT_HEAT,
+                )
+            if mentioned:
+                flags["last_mentioned"] = mentioned[-1]
+
+            # Apply stance updates only when exactly one suspect is named to avoid multi-suspect false accusations.
+            if len(mentioned) == 1:
+                suspect = mentioned[0]
+                label = suspect.capitalize()
+                stance = _classify_stance(inbound.cleaned_text)
+                prev_accused = flags.get("last_accused")
+                prev_defended = flags.get("last_defended")
+
+                if stance == "defend":
+                    if prev_accused == suspect:
+                        contradiction_hint = (
+                            f"Earlier the caller suspected {label}, yet now they are defending {label}. "
+                            "Notice the shift with quiet skepticism."
+                        )
+                        new_summary_notes.append(f"Caller shifted on {label}: accused to defended.")
+                        flags.pop("last_accused", None)
+                    flags["last_defended"] = suspect
+                elif stance == "accuse":
+                    accused_this_turn = suspect
+                    if prev_defended == suspect:
+                        contradiction_hint = (
+                            f"Earlier the caller defended {label}, yet now they are blaming {label}. "
+                            "Notice the reversal calmly."
+                        )
+                        new_summary_notes.append(f"Caller shifted on {label}: defended to accused.")
+                        flags.pop("last_defended", None)
+                    elif isinstance(prev_accused, str) and prev_accused in _SUSPECTS and prev_accused != suspect:
+                        prev_label = prev_accused.capitalize()
+                        contradiction_hint = (
+                            f"Earlier the caller suspected {prev_label}, yet now they blame {label}. "
+                            "Note that both stories remain unresolved."
+                        )
+                        new_summary_notes.append(f"Caller shifted suspicion from {prev_label} to {label}.")
+                    flags["last_accused"] = suspect
+
         for matched in inbound.matched_clues:
             clues, added = _add_clue(clues, matched)
             if added:
                 clue_changed = True
+                new_summary_notes.append(_CLUE_SUMMARY_NOTES[matched])
 
         # Deterministic progression across the 14-node graph
         if next_node == NodeId.C1_HOOK:
@@ -302,9 +522,28 @@ class MysteryStateMachine:
 
         target_node = self.get_node(next_node)
         clues, enter_added = _add_clue(clues, target_node.clue_on_enter)
-        clue_changed = clue_changed or enter_added
+        if enter_added and target_node.clue_on_enter is not None:
+            clue_changed = True
+            new_summary_notes.append(_CLUE_SUMMARY_NOTES[target_node.clue_on_enter])
+
         lang_mode = _compute_language_mode(trust, tension, detected_lang)
         node_changed = next_node != state.current_node
+        if node_changed:
+            flags["turns_in_node"] = 0
+        else:
+            flags["turns_in_node"] = _clamp(
+                _flag_int(flags, "turns_in_node", 0, _MAX_TURNS_IN_NODE) + 1,
+                0,
+                _MAX_TURNS_IN_NODE,
+            )
+
+        rolling_summary = (
+            _append_summary_segments(state.rolling_summary, new_summary_notes)
+            if new_summary_notes
+            else state.rolling_summary
+        )
+        flags_changed = flags != state.choices_flags
+        summary_changed = rolling_summary != state.rolling_summary
 
         updated = state.model_copy(
             update={
@@ -313,6 +552,7 @@ class MysteryStateMachine:
                 "tension_level": tension,
                 "unlocked_clues": clues,
                 "choices_flags": flags,
+                "rolling_summary": rolling_summary,
                 "ending_reached": ending,
                 "preferred_lang": lang_mode,
             }
@@ -325,10 +565,26 @@ class MysteryStateMachine:
                 lang_mode,
                 last_heard_prefix=last_heard_prefix,
                 time_remaining_sec=time_remaining_sec,
+                counter_clue_hint=_select_counter_clue_hint(
+                    target_node,
+                    flags,
+                    accused_this_turn=accused_this_turn,
+                ),
+                plot_gravity_hint=_compute_plot_gravity_hint(
+                    target_node,
+                    _flag_int(flags, "turns_in_node", 0, _MAX_TURNS_IN_NODE),
+                ),
+                contradiction_hint=contradiction_hint,
             ),
             sfx_cue=target_node.sfx_cue if node_changed else None,
             stt_hints=target_node.stt_hints,
-            should_persist=node_changed or clue_changed or ending is not None,
+            should_persist=(
+                node_changed
+                or clue_changed
+                or ending is not None
+                or flags_changed
+                or summary_changed
+            ),
             should_end=should_end,
             ended_reason=ended_reason,
         )

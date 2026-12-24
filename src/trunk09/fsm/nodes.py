@@ -27,6 +27,53 @@ class SceneNode:
     stt_hints: tuple[str, ...] = ("Meera Sen", "Trunk 09", "tiffin", "11:47", "Rao", "Bhat", "Nair")
 
 
+SUSPECT_DOSSIERS: dict[str, tuple[str, ...]] = {
+    "rao": (
+        "Stationmaster Rao filed the 11:52 PM lost-bag slip with a dry ink stamp while rain still soaked Platform 2.",
+        "Rao's spare key tag for the signal-side passage went missing from its brass hook before midnight.",
+        "Two porters heard Rao arguing with HQ on the landline at 11:48 PM, which could explain his dry coat and rushed slip.",
+    ),
+    "bhat": (
+        "Conductor Bhat claimed the 11:47 carriage stayed locked end-to-end, yet his brass lantern wick was trimmed fresh.",
+        "Coal dust from the rear parcel rack smudged Bhat's cuff even though he says he never stepped near the mail van.",
+        "Bhat stopped under the tea stall awning when the corridor lamp tripped at 11:50 PM, matching the stall boy's memory.",
+    ),
+    "nair": (
+        "Clerk Nair erased one route entry in the carbon ledger near midnight and tore the backing sheet along its margin.",
+        "Damp newsprint lint clung to Nair's cufflinks — the same paper scent clinging to the unclaimed brass tiffin lid.",
+        "Nair says a leaking roof nib blotted the 11:47 column and spent ten minutes drying it under the desk lamp.",
+    ),
+}
+
+# Every entry for suspect X points exclusively to one of the other two suspects (ordered [rival1, rival2, rival2, rival1]
+# so stepping by +1 or +2 mod 4 always alternates across both rivals without repeating the same clue).
+COUNTER_CLUE_BANK: dict[str, tuple[str, ...]] = {
+    "rao": (
+        "Note the damp newsprint lint on Clerk Nair's sleeve near the missing parcel left on Platform 2.",
+        "Remind the caller that Conductor Bhat's lantern wick looked freshly trimmed even though he blamed a lamp outage.",
+        "Ask why Conductor Bhat had coal dust on his cuff if the 11:47 carriage stayed locked end-to-end.",
+        "Point out that Clerk Nair erased a line in the midnight carbon ledger without explaining the torn backing sheet.",
+    ),
+    "bhat": (
+        "Note Stationmaster Rao's spare key tag for the signal-side passage went missing before midnight.",
+        "Remind the caller that Clerk Nair tore a margin out of the midnight carbon sheet while everyone waited on Platform 2.",
+        "Ask why Clerk Nair had damp newsprint lint on his cufflinks right after the late log reached the desk.",
+        "Point out that Stationmaster Rao's ink stamp was dry even though he claimed to be rushing out in the monsoon rain.",
+    ),
+    "nair": (
+        "Point out that Conductor Bhat swore the carriage stayed locked, yet coal dust from the parcel rack stained his cuff.",
+        "Remind the caller that Stationmaster Rao filed a strangely dry lost-bag slip at 11:52 PM during heavy rain.",
+        "Ask why Stationmaster Rao's spare signal-passage key tag vanished from its hook before midnight.",
+        "Note Conductor Bhat trimmed a fresh lantern wick before the midnight shift log closed.",
+    ),
+}
+
+PLOT_GRAVITY_BEATS: tuple[str, str, str] = (
+    "Rain lashes Trunk 09 as Case File #047 waits; steer gently back to the current scene beat.",
+    "Line static swells and the platform clock ticks louder; draw the caller back toward the waiting clue right now.",
+    "Footsteps echo closer outside the relay room; pivot sharply to the current scene beat before the line drops.",
+)
+
 NODES: dict[NodeId, SceneNode] = {
     # --- Call #1: The Wrong Trunk (5 nodes) ---
     NodeId.C1_HOOK: SceneNode(
@@ -36,6 +83,7 @@ NODES: dict[NodeId, SceneNode] = {
         allowed_facts=(
             "You are Operator Meera Sen on the graveyard shift at Trunk 09 in 1994.",
             "Monsoon rain is rattling the exchange window; Case File #047 sits open on your desk.",
+            "Three night-shift desk keys hang beside the clock; only one peg is still damp from the rain.",
         ),
         deflection_style="weary_guarded_en_in",
         next_clue_trigger_hint="Let slip you assumed the Night Stationmaster was calling about the missing 11:47 Local.",
@@ -48,6 +96,7 @@ NODES: dict[NodeId, SceneNode] = {
         allowed_facts=(
             "The 11:47 Local arrived three minutes empty on Platform 2 in heavy rain.",
             "Stationmaster Rao, Conductor Bhat, and Clerk Nair all initialed the late logbook before midnight.",
+            "Rao keeps the timetable stamp, Bhat carries the rear carriage lantern, and Nair logs every carbon parcel slip.",
         ),
         deflection_style="clipped_official_en_in",
         next_clue_trigger_hint="Mention an unclaimed item on the counter if the caller presses about what was left behind.",
@@ -61,6 +110,7 @@ NODES: dict[NodeId, SceneNode] = {
         allowed_facts=(
             "An unclaimed brass tiffin bears smudged Tag #047 from the 11:47 Local.",
             "Its lid smells faintly of damp grease and wet newsprint; Rao, Bhat, and Nair all handle night parcels.",
+            "Each had a reason near Platform 2: Rao checked a signal delay, Bhat swept the brake van, and Nair awaited the mail bag.",
         ),
         deflection_style="weary_guarded_en_in",
         next_clue_trigger_hint="Hint there was something flat and magnetic tucked inside the bottom tray.",
@@ -75,6 +125,7 @@ NODES: dict[NodeId, SceneNode] = {
             "A damp magnetic tape spool was hidden inside the brass tiffin.",
             "The recording cuts off right after a tired voice whispers the first half of a locker label.",
             "All three night-shift ledger holders signed for locker keys during the storm.",
+            "Static hides whether the faint rhythm is Rao's pocket watch, Bhat's whistle cadence, or Nair's pen tapping.",
         ),
         deflection_style="rattled_hinglish",
         next_clue_trigger_hint="Warn that the exchange trunk is buzzing and ask them to call back once the line clears.",
@@ -101,6 +152,7 @@ NODES: dict[NodeId, SceneNode] = {
         allowed_facts=(
             "You remember this caller from the stormy call earlier tonight about Tag #047.",
             "The corridor footsteps stopped right outside the ledger room door.",
+            "Three folded witness slips sit dry beneath your blotter — one each from Rao, Bhat, and Nair.",
         ),
         deflection_style="hushed_familiar_hinglish",
         next_clue_trigger_hint="Ask whether they intend to help uncover the truth or hand the file to HQ.",
@@ -111,9 +163,9 @@ NODES: dict[NodeId, SceneNode] = {
         call_number=2,
         scene_goal="Weigh whether to trust the caller based on tone; shift warmth accordingly.",
         allowed_facts=(
-            "Stationmaster Rao filed a routine lost-bag slip at 11:52 PM.",
-            "Conductor Bhat claimed the 11:47 carriage was locked end-to-end.",
-            "Clerk Nair erased one line in the carbon ledger around midnight.",
+            "Stationmaster Rao filed a lost-bag slip at 11:52 PM with a dry stamp, citing a landline call with HQ.",
+            "Conductor Bhat claimed the 11:47 carriage was locked end-to-end, saying rain tripped the corridor lamp.",
+            "Clerk Nair erased one line in the carbon ledger near midnight, blaming a leaking roof nib.",
         ),
         deflection_style="guarded_or_warm_hinglish",
         next_clue_trigger_hint="Invite the caller to compare what Rao, Bhat, and Nair claimed about the clock.",
@@ -126,7 +178,7 @@ NODES: dict[NodeId, SceneNode] = {
         allowed_facts=(
             "Beneath the static on the tape, the railway platform bell rings twelve times.",
             "Someone on the tape hums a short tune while pulling a metal drawer shut.",
-            "Rao, Bhat, and Nair all work within earshot of the Platform 2 bell.",
+            "Rao, Bhat, and Nair all work within earshot of the Platform 2 bell and each had a plausible errand at midnight.",
         ),
         deflection_style="tense_hinglish",
         next_clue_trigger_hint="Ask which night-shift witness statement clashes with the midnight bell.",
@@ -139,7 +191,9 @@ NODES: dict[NodeId, SceneNode] = {
         scene_goal="Discuss the conflicting night-shift stories evenly without declaring anyone guilty.",
         allowed_facts=(
             "All three testimonies overlap strangely between 11:47 PM and 12:04 AM.",
-            "Rao's ink stamp is dry, Bhat's lantern wick is fresh, and Nair's carbon sheet is torn.",
+            "Rao's ink stamp is dry and his spare key tag is missing, though porters heard him on the HQ landline.",
+            "Bhat's lantern wick is fresh with coal dust on his cuff, though the tea stall boy saw him during the outage.",
+            "Nair's carbon sheet is torn with newsprint lint on his cufflinks, though a roof leak dripped over his blotter.",
             "The final evidence strip sits inside Vault 09 behind a four-digit keypad extension.",
         ),
         deflection_style="sharp_rattled_hinglish",
@@ -153,6 +207,7 @@ NODES: dict[NodeId, SceneNode] = {
         allowed_facts=(
             "Vault 09 opens only when a caller punches its four digits followed by the hash key on their phone.",
             "The old mnemonic written inside the ledger margin mentions April nine and the twelfth bell.",
+            "Rao, Bhat, and Nair all passed outside the locker room before the bell struck twelve.",
         ),
         deflection_style="low_conspiratorial_hinglish",
         next_clue_trigger_hint="Encourage them to hang up, stay quiet, and dial the keypad extension when ready.",
