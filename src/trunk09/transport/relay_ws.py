@@ -133,11 +133,11 @@ class ConversationRelayAdapter:
 
     async def clear_playback(self) -> None:
         task = self._active_task
+        self._active_task = None
         if task is not None and not task.done():
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-        self._active_task = None
 
     async def play_sfx(self, cue_id: SfxCueId) -> None:
         url = get_cue_url(cue_id, self._public_base_url)
@@ -266,6 +266,9 @@ class CallSessionRunner:
         last_heard_prefix: str | None = None
         dtmf_buffer = ""
         adapter = ConversationRelayAdapter(websocket, self._settings.public_base_url)
+        next_event_task: asyncio.Task[TurnEvent] | None = None
+        active_turn_task: asyncio.Task[None] | None = None
+        pending_end_reason: EndedReason | None = None
 
         try:
             _, caller_hash, call_sid_hash = await self._authenticate_setup(websocket)
@@ -290,7 +293,13 @@ class CallSessionRunner:
                 last=True,
             )
 
-            async def _stream_turn(prompt_payload: PromptPayload, user_text: str) -> None:
+            async def _stream_turn(
+                prompt_payload: PromptPayload,
+                user_text: str,
+                node_value: str,
+                lang_value: str,
+                turn_idx: int,
+            ) -> None:
                 nonlocal canary_tripwires, guardrail_blocks, total_cost
                 if self._llm_router is None:
                     await adapter.send_tts_chunk(_LLM_FALLBACK_LINE, last=True)
@@ -314,6 +323,7 @@ class CallSessionRunner:
                 used_provider = self._llm_router.primary.provider.value
                 used_model = self._llm_router.primary.model
                 usage_recorded = False
+                cancelled = False
                 try:
                     async for chunk in self._llm_router.stream_with_fallback(req):
                         used_provider = chunk.provider.value
@@ -340,7 +350,7 @@ class CallSessionRunner:
                             level="ERROR",
                             call_id_hash=str(call_sid_hash),
                             error_code=ErrorCode.CRITICAL_PROMPT_BUG.value,
-                            fsm_node=state.current_node.value,
+                            fsm_node=node_value,
                         )
                         await adapter.send_tts_chunk(UNIFORM_BUG_FALLBACK, last=True)
                     else:
@@ -359,17 +369,18 @@ class CallSessionRunner:
                     log_event(
                         "turn_completed",
                         call_id_hash=str(call_sid_hash),
-                        turn_idx=turns,
+                        turn_idx=turn_idx,
                         transport=TransportMode.CONVERSATION_RELAY.value,
                         provider=used_provider,
                         model=used_model,
                         llm_ttft_ms=ttft_ms,
                         e2e_ms=e2e_ms,
-                        fsm_node=state.current_node.value,
-                        language_mode=state.preferred_lang.value,
+                        fsm_node=node_value,
+                        language_mode=lang_value,
                         canary_tripwire=out.canary_tripwire,
                     )
                 except asyncio.CancelledError:
+                    cancelled = True
                     raise
                 except Trunk09Error as exc:
                     await self._telemetry.record_turn(error=True)
@@ -383,21 +394,37 @@ class CallSessionRunner:
                     await adapter.send_tts_chunk(_LLM_FALLBACK_LINE, last=True)
                 finally:
                     cue_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await cue_task
                     # Record conservative partial-turn usage if cancelled on barge-in (L-1).
-                    if not usage_recorded and collected:
+                    if not usage_recorded and (collected or cancelled):
                         est_usage = LLMUsage(
-                            prompt_tokens=approx_token_count(prompt_payload.model_dump_json() + user_text),
-                            completion_tokens=approx_token_count("".join(collected)),
+                            prompt_tokens=approx_token_count(
+                                prompt_payload.model_dump_json() + user_text
+                            ),
+                            completion_tokens=(
+                                approx_token_count("".join(collected)) if collected else 0
+                            ),
                         )
                         est_cost = estimate_cost_for_model(used_model, est_usage)
                         total_cost += est_cost
                         await self._admission.record_spend(est_cost)
+
+            async def _cancel_active_turn() -> int:
+                nonlocal active_turn_task, pending_end_reason
+                flush_t0 = time.perf_counter()
+                await adapter.clear_playback()
+                active_turn_task = None
+                pending_end_reason = None
+                return int((time.perf_counter() - flush_t0) * 1000.0)
 
             event_iter = adapter.receive_events()
             while True:
                 elapsed = time.monotonic() - started_at
                 remaining = max(0, int(self._settings.max_call_duration_sec - elapsed))
                 if remaining <= 0:
+                    if active_turn_task is not None:
+                        await _cancel_active_turn()
                     ended_reason = EndedReason.CAP_240S
                     await adapter.play_sfx(SfxCueId.BATTERY_WARNING)
                     await adapter.end_call(ended_reason.value)
@@ -408,27 +435,63 @@ class CallSessionRunner:
                     if turns == 0
                     else remaining
                 )
-                try:
-                    event = await asyncio.wait_for(event_iter.__anext__(), timeout=wait_budget)
-                except StopAsyncIteration:
-                    break
-                except TimeoutError:
+                if next_event_task is None:
+                    next_event_task = asyncio.create_task(event_iter.__anext__())
+
+                wait_set: set[asyncio.Task[TurnEvent] | asyncio.Task[None]] = {next_event_task}
+                if active_turn_task is not None:
+                    wait_set.add(active_turn_task)
+                done, _ = await asyncio.wait(
+                    wait_set,
+                    timeout=wait_budget,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done:
+                    if active_turn_task is not None:
+                        await _cancel_active_turn()
                     ended_reason = (
                         EndedReason.SILENCE_TIMEOUT if turns == 0 else EndedReason.CAP_240S
                     )
+                    if ended_reason == EndedReason.CAP_240S:
+                        await adapter.play_sfx(SfxCueId.BATTERY_WARNING)
                     await adapter.end_call(ended_reason.value)
                     break
 
+                if active_turn_task is not None and active_turn_task in done:
+                    finished_turn = active_turn_task
+                    active_turn_task = None
+                    adapter.set_active_stream_task(None)
+                    turn_cancelled = finished_turn.cancelled()
+                    if not turn_cancelled:
+                        turn_exc = finished_turn.exception()
+                        if turn_exc is not None:
+                            raise turn_exc
+                    if pending_end_reason is not None and not turn_cancelled:
+                        ended_reason = pending_end_reason
+                        pending_end_reason = None
+                        await adapter.end_call(ended_reason.value)
+                        break
+                    pending_end_reason = None
+                    if next_event_task not in done:
+                        continue
+
+                ev_task = next_event_task
+                next_event_task = None
+                try:
+                    event = ev_task.result()
+                except StopAsyncIteration:
+                    break
+
                 if await self._admission.is_spend_capped():
+                    if active_turn_task is not None:
+                        await _cancel_active_turn()
                     ended_reason = EndedReason.CIRCUIT_BREAK
                     await adapter.end_call(ended_reason.value)
                     break
 
                 ev_type = event["type"]
                 if ev_type == "interrupt":
-                    flush_t0 = time.perf_counter()
-                    await adapter.clear_playback()
-                    flush_ms = int((time.perf_counter() - flush_t0) * 1000.0)
+                    flush_ms = await _cancel_active_turn()
                     interrupt_flushes += 1
                     last_heard_prefix = event["heard_prefix"]
                     await self._telemetry.record_turn(interrupt_flush_ms=flush_ms)
@@ -437,6 +500,8 @@ class CallSessionRunner:
                 if ev_type == "dtmf" and event["digits"]:
                     dtmf_buffer = (dtmf_buffer + event["digits"])[-8:]
                     if dtmf_buffer.endswith("*0") or dtmf_buffer.endswith("#"):
+                        if active_turn_task is not None:
+                            await _cancel_active_turn()
                         tx = self._fsm.on_dtmf(state, dtmf_buffer, remaining)
                         dtmf_buffer = ""
                         state = tx.next_state
@@ -458,6 +523,20 @@ class CallSessionRunner:
                     inbound = sanitize_inbound(event["text"])
                     if not inbound.cleaned_text:
                         continue
+                    if active_turn_task is not None and not active_turn_task.done():
+                        flush_ms = await _cancel_active_turn()
+                        interrupt_flushes += 1
+                        await self._telemetry.record_turn(interrupt_flush_ms=flush_ms)
+                    elif active_turn_task is not None:
+                        finished_turn = active_turn_task
+                        active_turn_task = None
+                        adapter.set_active_stream_task(None)
+                        pending_end_reason = None
+                        if not finished_turn.cancelled():
+                            turn_exc = finished_turn.exception()
+                            if turn_exc is not None:
+                                raise turn_exc
+
                     turns += 1
                     if inbound.is_injection_flagged:
                         guardrail_blocks += 1
@@ -482,19 +561,19 @@ class CallSessionRunner:
                     if tx.should_persist:
                         await self._caller_store.upsert(state)
 
-                    task = asyncio.create_task(_stream_turn(tx.prompt_payload, inbound.cleaned_text))
-                    adapter.set_active_stream_task(task)
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-                    finally:
-                        adapter.set_active_stream_task(None)
-
-                    if tx.should_end:
-                        ended_reason = tx.ended_reason or EndedReason.NORMAL
-                        await adapter.end_call(ended_reason.value)
-                        break
+                    pending_end_reason = (
+                        (tx.ended_reason or EndedReason.NORMAL) if tx.should_end else None
+                    )
+                    active_turn_task = asyncio.create_task(
+                        _stream_turn(
+                            tx.prompt_payload,
+                            inbound.cleaned_text,
+                            state.current_node.value,
+                            state.preferred_lang.value,
+                            turns,
+                        )
+                    )
+                    adapter.set_active_stream_task(active_turn_task)
 
         except WebSocketDisconnect:
             pass
@@ -509,6 +588,17 @@ class CallSessionRunner:
             with contextlib.suppress(Exception):
                 await websocket.close(code=exc.ws_close_code or 1008)
         finally:
+            if next_event_task is not None:
+                if not next_event_task.done():
+                    next_event_task.cancel()
+                with contextlib.suppress(
+                    asyncio.CancelledError,
+                    StopAsyncIteration,
+                    WebSocketDisconnect,
+                    Trunk09Error,
+                    Exception,
+                ):
+                    await next_event_task
             await adapter.clear_playback()
             if call_sid_hash is not None:
                 duration_sec = min(600, max(0, int(time.monotonic() - started_at)))
