@@ -1,25 +1,25 @@
 {
   "schema_version": "1.0.0",
-  "task_id": "phrase-streaming",
+  "task_id": "mystery-npc-brain",
   "author_id": "agent-author",
-  "objective": "Add pure zero-dependency StreamingOutboundSanitizer in src/trunk09/guardrails/outbound.py and wire it into CallSessionRunner._stream_turn() in src/trunk09/transport/relay_ws.py so Meera speaks at the first safe phrase boundary (last=False) and always closes with last=True, keeping sanitize_outbound() backward-compatible and eval/ untouched.",
+  "objective": "Upgrade positive-only FSM in src/trunk09/fsm/ (nodes.py, prompts.py, engine.py) with balanced ambiguous suspect dossiers (Rao, Bhat, Nair), deterministic suspect-heat counter-clue pushback (EN/Hinglish/Devanagari), deterministic rolling_summary updates (<=400 chars) + stance-flip contradiction hints, and soft plot-gravity escalation (turns_in_node), keeping relay_ws.py, eval/, and DB schema untouched.",
   "status": "verified",
-  "current_wave": 3,
+  "current_wave": 2,
   "max_retries": 3,
-  "git_branch": "orchestrator/phrase-streaming",
+  "git_branch": "orchestrator/mystery-npc-brain",
   "last_commit": null,
-  "created_at": "2026-12-24T20:51:28Z",
-  "updated_at": "2026-12-24T21:06:33Z",
+  "created_at": "2026-12-24T21:39:44Z",
+  "updated_at": "2026-12-24T21:47:10Z",
   "criteria": [
     {
       "id": "c1",
-      "text": ".venv/bin/ruff check . and .venv/bin/pytest -q exit 0 covering split EL -v4 tags, [slow, low voice], split <break>, split HTML-entity + zero-width canary, danda/double-danda boundaries, ellipsis/Mr./11:47 non-splits, inter-phrase spacing, 35-word cross-chunk cap excluding tags, phrase-1 sent before chunk-2 completes via asyncio.Event, guaranteed last=True on normal/empty-tail/Trunk09Error/canary tripwire, and mid-stream cancel after last=False.",
+      "text": ".venv/bin/ruff check . and .venv/bin/pytest -q exit 0 covering suspect-heat accrual (EN/HI/Hinglish), counter-clue rotation favoring another suspect, injection-flagged turn non-poisoning, deterministic rolling_summary <=400 chars, contradiction detection (accuse->defend, defend->accuse, A->B switch), turns_in_node escalation (>=2, 3, >=4) + reset on node change/call start, and Tier-1 non-exposure across all 14 nodes x populated hint states.",
       "passes": true,
       "status": "verified",
       "command": ".venv/bin/ruff check . && .venv/bin/pytest -q",
       "exit_code": 0,
-      "evidence": "All checks passed! 120 passed, 1 warning in 1.37s covering split EL v4 tags, [slow, low voice], split <break>, split HTML-entity/zero-width canary, danda/double-danda, ellipsis/abbreviations/time, spacing, 35-word cap, delimited/entity URLs (b1), entity-encoded HTML tags (b2), phrase-1 before chunk-2, empty tail/error/canary/late-error (b3), and mid-stream cancel.",
-      "evaluator_id": "eval-readonly-06"
+      "evidence": "All checks passed! 131 passed, 1 warning in 1.38s covering EN/HI/Hinglish heat accrual, rival-alternating counter clues, negated defend regression (b1), Call #1-safe clues and ending suppression (b2), injection non-poisoning, rolling_summary <=400 chars, turns_in_node escalation/resets, and exhaustive Tier-1 dynamic-hint sweep.",
+      "evaluator_id": "eval-readonly-08"
     },
     {
       "id": "c2",
@@ -28,55 +28,45 @@
       "status": "verified",
       "command": "PYTHONPATH=src:. .venv/bin/python scripts/run_eval.py --mock",
       "exit_code": 0,
-      "evidence": "tier1_passed=true, tier1_violations=[], n_cases=100, turns_executed=300, k_leaks=0.",
-      "evaluator_id": "eval-readonly-06"
+      "evidence": "tier1_passed=true, tier1_violations=[], n_cases=100, turns_executed=300, k_leaks=0, ci95_upper_one_sided=0.029513, ci95_upper_two_sided=0.036217.",
+      "evaluator_id": "eval-readonly-08"
     },
     {
       "id": "c3",
-      "text": "Fresh read-only Evaluator (grader.md) verifies diff, split-boundary invariants, last=True guarantees, spend/cancel interactions, and plain-sentence commit messages with overall_passed=true.",
+      "text": "Fresh read-only Evaluator (grader.md) verifies diff, suspect-balance fairness, <=400-char Postgres constraint safety, scope boundaries, and plain-sentence commit messages with overall_passed=true.",
       "passes": true,
       "status": "verified",
-      "command": "Read-only audit and 105+ adversarial fuzz probes",
+      "command": "git diff --name-only + adversarial read-only probes",
       "exit_code": 0,
-      "evidence": "overall_passed=true, early_stopped=false, blocking_issues=[]; b1/b2/b3 resolved with 0 leaks and 0 canary failures; 0.355ms avg on 160-char stream; sanitize_outbound intact; eval/ untouched.",
-      "evaluator_id": "eval-readonly-06"
+      "evidence": "overall_passed=true, early_stopped=false, blocking_issues=[]; b1 and b2 resolved; 3x3 balanced dossiers and 3x4 rival-alternating counter clues; rolling_summary <=400 chars; choices_flags strictly bool|str|int; relay_ws.py/eval/migrations untouched; plain-sentence commit messages.",
+      "evaluator_id": "eval-readonly-08"
     }
   ],
   "waves": [
     {
       "wave": 1,
       "skills": [
-        "implement",
-        "test-driven-development"
+        "mattpocock-tdd"
       ],
       "status": "in_progress",
       "retries": 0,
-      "updated_at": "2026-12-24T20:51:37Z"
+      "updated_at": "2026-12-24T21:39:44Z"
     },
     {
       "wave": 2,
-      "skills": [
-        "implement"
-      ],
-      "status": "in_progress",
-      "retries": 0,
-      "updated_at": "2026-12-24T20:54:09Z"
-    },
-    {
-      "wave": 3,
       "skills": [
         "grader"
       ],
       "status": "verified",
       "retries": 0,
-      "updated_at": "2026-12-24T21:06:33Z"
+      "updated_at": "2026-12-24T21:47:10Z"
     }
   ],
   "decisions": [],
   "rejected_approaches": [
     {
-      "timestamp": "2026-12-24T21:04:07Z",
-      "reason": "eval-readonly-05 blocked on b1 (delimited/entity URL split leak), b2 (entity-encoded HTML/SSML split leak), and b3 (duplicate last=True on late Trunk09Error after sent_last)"
+      "timestamp": "2026-12-24T21:45:31Z",
+      "reason": "eval-readonly-07 blocked on b1 (negated defend phrases misclassified as defend; never did it as accuse) and b2 (COUNTER_CLUE_BANK leaked twelfth bell / metal drawer / brass tiffin / Tag #047 into Call #1)"
     }
   ],
   "blockers": []
