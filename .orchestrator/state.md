@@ -1,10 +1,10 @@
 # Orchestrator State: `trunk-09-mvp`
 
-- **Updated**: 2026-12-24T18:35:43Z
-- **Current Wave**: 3
+- **Updated**: 2026-12-24T18:37:08Z
+- **Current Wave**: 4
 - **Status**: `in_progress`
 - **Branch**: `main`
-- **Last Commit**: `f86b2e80782870c9546ff390a60124b5dfb0cb0e`
+- **Last Commit**: `70078cea413ced5e208386f15029a29dc89c8914`
 
 ## Objective (Original Spec — Re-read Every Wave)
 Build, harden, and prepare TRUNK 09 (Twilio ConversationRelay + All-LLM Adapter + Positive-Only 14-Node FSM + Neon Postgres + Noir Status UI + CI/Docker/Fly.io) by Jan 4, 2027.
@@ -19,6 +19,7 @@ Build, harden, and prepare TRUNK 09 (Twilio ConversationRelay + All-LLM Adapter 
 - Wave 1 (`in_progress`): skills=writing-plans, api-and-interface-design (retries=0, updated=2026-12-24T18:29:49Z)
 - Wave 2 (`in_progress`): skills=supabase-postgres-best-practices, test-driven-development (retries=0, updated=2026-12-24T18:32:37Z)
 - Wave 3 (`in_progress`): skills=gemini-api-dev, test-driven-development (retries=0, updated=2026-12-24T18:35:43Z)
+- Wave 4 (`in_progress`): skills=frontend-design (retries=0, updated=2026-12-24T18:37:08Z)
 
 ## Architectural Decisions
 - None recorded.

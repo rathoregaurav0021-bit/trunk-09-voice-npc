@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TRUNK 09 // Night Exchange Telemetry</title>
+  <link rel="stylesheet" href="/static/status/style.css" />
+</head>
+<body>
+  <main class="desk">
+    <header class="masthead">
+      <div>
+        <p class="eyebrow">1994 RAILWAY SWITCHBOARD // ZERO-PII TELEMETRY</p>
+        <h1>TRUNK 09</h1>
+      </div>
+      <div class="lamp-wrap">
+        <span id="status-lamp" class="lamp"></span>
+        <span id="status-label">LOCKED</span>
+      </div>
+    </header>
+
+    <section class="auth-bar">
+      <label for="token-input">OPERATOR TOKEN</label>
+      <input id="token-input" type="password" placeholder="Enter METRICS_BEARER_TOKEN" autocomplete="off" />
+      <button id="connect-btn" type="button">CONNECT</button>
+    </section>
+
+    <section class="grid" aria-live="polite">
+      <article class="dial">
+        <span class="label">ACTIVE CIRCUITS</span>
+        <strong id="m-active">-- / 15</strong>
+      </article>
+      <article class="dial">
+        <span class="label">DAILY SPEND</span>
+        <strong id="m-spend">$-- / $1.50</strong>
+      </article>
+      <article class="dial">
+        <span class="label">P50 / P95 E2E LATENCY</span>
+        <strong id="m-latency">-- / -- ms</strong>
+      </article>
+      <article class="dial">
+        <span class="label">CALLS (24H)</span>
+        <strong id="m-calls">--</strong>
+      </article>
+      <article class="dial">
+        <span class="label">ACTIVE LLM</span>
+        <strong id="m-llm">--</strong>
+      </article>
+      <article class="dial">
+        <span class="label">GUARDRAIL / TRIPWIRE</span>
+        <strong id="m-safety">-- / --</strong>
+      </article>
+    </section>
+
+    <footer class="ledger-note">
+      <p>No transcripts, raw phone numbers, or audio recordings are stored or displayed here.</p>
+      <p id="m-meta">TRANSPORT: conversation_relay // REGION: --</p>
+    </footer>
+  </main>
+  <script src="/static/status/app.js"></script>
+</body>
+</html>
