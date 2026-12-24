@@ -610,3 +610,109 @@ async def test_final_choice_ending_turn_speaks_complete_reply_before_end(
     assert updated is not None
     assert updated.ending_reached == EndingId.TRUTH
     await router.aclose()
+
+
+async def test_ending_turn_completing_during_spend_check_still_emits_end(
+    test_settings: AppSettings,
+) -> None:
+    """Regression test for b1: do not drop pending_end_reason across is_spend_capped()."""
+    call_sid = "CA107"
+    call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+    caller_hash = hash_caller(TEST_PEPPER, "+14155550199")
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    callers = InMemoryCallerStore()
+    await callers.upsert(
+        CallerState(
+            caller_hash=str(caller_hash),
+            call_count=3,
+            current_node=NodeId.C3_FINAL_CHOICE,
+        )
+    )
+
+    turn1_started = asyncio.Event()
+    release_turn1 = asyncio.Event()
+    turn1_finished = asyncio.Event()
+    never_set = asyncio.Event()
+    calls_seen = 0
+
+    class _RaceAdmission(AdmissionController):
+        def __init__(self) -> None:
+            super().__init__()
+            self._checks = 0
+
+        async def is_spend_capped(self) -> bool:
+            self._checks += 1
+            if self._checks == 2:
+                # Simulate the ending turn finishing while awaiting is_spend_capped().
+                release_turn1.set()
+                await asyncio.wait_for(turn1_finished.wait(), timeout=2.0)
+                await asyncio.sleep(0)
+            return await super().is_spend_capped()
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        nonlocal calls_seen
+        calls_seen += 1
+        if calls_seen == 1:
+            turn1_started.set()
+            await asyncio.wait_for(release_turn1.wait(), timeout=2.0)
+            yield LLMStreamChunk(
+                delta="Truth published.",
+                is_final=True,
+                usage=LLMUsage(prompt_tokens=20, completion_tokens=4),
+                provider=ProviderKind.OPENAI,
+                model="gpt-4.1-mini",
+            )
+            turn1_finished.set()
+            return
+        yield LLMStreamChunk(
+            delta="SHOULD_NOT_RUN",
+            is_final=True,
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    provider = _ScriptedLLMProvider(handler)
+    router = LLMRouter([provider])
+    admission = _RaceAdmission()
+    runner = CallSessionRunner(
+        settings=test_settings,
+        caller_store=callers,
+        metrics_store=InMemoryMetricsStore(),
+        nonce_store=InMemoryNonceStore(),
+        admission=admission,
+        telemetry=TelemetryCollector(),
+        fsm=MysteryStateMachine(),
+        llm_router=router,
+    )
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (
+                None,
+                {
+                    "type": "prompt",
+                    "voicePrompt": "Publish the truth in the newspaper.",
+                    "lang": "en",
+                    "last": True,
+                },
+            ),
+            (
+                turn1_started,
+                {"type": "prompt", "voicePrompt": "Wait another question", "lang": "en", "last": True},
+            ),
+        ],
+        disconnect_gate=never_set,
+        step_timeout=2.0,
+    )
+    await _run_bounded(runner, ws)
+
+    texts = [str(m["token"]) for m in ws.sent if m["type"] == "text"]
+    assert any("Truth published." in t for t in texts)
+    assert not any("SHOULD_NOT_RUN" in t for t in texts)
+    assert calls_seen == 1
+    assert ws.sent[-1]["type"] == "end"
+    handoff = json.loads(str(ws.sent[-1]["handoffData"]))
+    assert handoff["reason"] == EndedReason.NORMAL.value
+    await router.aclose()

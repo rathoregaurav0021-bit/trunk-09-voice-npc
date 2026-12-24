@@ -334,10 +334,10 @@ class CallSessionRunner:
                                 cue_task.cancel()
                             collected.append(chunk.delta)
                         if chunk.is_final and chunk.usage is not None:
+                            usage_recorded = True
                             cost = estimate_cost_for_model(used_model, chunk.usage)
                             total_cost += cost
                             await self._admission.record_spend(cost)
-                            usage_recorded = True
 
                     raw_reply = "".join(collected).strip() or _LLM_FALLBACK_LINE
                     out = sanitize_outbound(raw_reply, canary_tokens)
@@ -394,7 +394,7 @@ class CallSessionRunner:
                     await adapter.send_tts_chunk(_LLM_FALLBACK_LINE, last=True)
                 finally:
                     cue_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
                         await cue_task
                     # Record conservative partial-turn usage if cancelled on barge-in (L-1).
                     if not usage_recorded and (collected or cancelled):
@@ -417,6 +417,26 @@ class CallSessionRunner:
                 active_turn_task = None
                 pending_end_reason = None
                 return int((time.perf_counter() - flush_t0) * 1000.0)
+
+            async def _harvest_finished_turn() -> bool:
+                """Collect completed active_turn_task; return True if call should end."""
+                nonlocal active_turn_task, ended_reason, pending_end_reason
+                assert active_turn_task is not None
+                finished_turn = active_turn_task
+                active_turn_task = None
+                adapter.set_active_stream_task(None)
+                turn_cancelled = finished_turn.cancelled()
+                if not turn_cancelled:
+                    turn_exc = finished_turn.exception()
+                    if turn_exc is not None:
+                        raise turn_exc
+                if pending_end_reason is not None and not turn_cancelled:
+                    ended_reason = pending_end_reason
+                    pending_end_reason = None
+                    await adapter.end_call(ended_reason.value)
+                    return True
+                pending_end_reason = None
+                return False
 
             event_iter = adapter.receive_events()
             while True:
@@ -458,20 +478,8 @@ class CallSessionRunner:
                     break
 
                 if active_turn_task is not None and active_turn_task in done:
-                    finished_turn = active_turn_task
-                    active_turn_task = None
-                    adapter.set_active_stream_task(None)
-                    turn_cancelled = finished_turn.cancelled()
-                    if not turn_cancelled:
-                        turn_exc = finished_turn.exception()
-                        if turn_exc is not None:
-                            raise turn_exc
-                    if pending_end_reason is not None and not turn_cancelled:
-                        ended_reason = pending_end_reason
-                        pending_end_reason = None
-                        await adapter.end_call(ended_reason.value)
+                    if await _harvest_finished_turn():
                         break
-                    pending_end_reason = None
                     if next_event_task not in done:
                         continue
 
@@ -487,6 +495,14 @@ class CallSessionRunner:
                         await _cancel_active_turn()
                     ended_reason = EndedReason.CIRCUIT_BREAK
                     await adapter.end_call(ended_reason.value)
+                    break
+
+                # An ending turn may have completed normally while awaiting is_spend_capped().
+                if (
+                    active_turn_task is not None
+                    and active_turn_task.done()
+                    and await _harvest_finished_turn()
+                ):
                     break
 
                 ev_type = event["type"]
@@ -527,15 +543,8 @@ class CallSessionRunner:
                         flush_ms = await _cancel_active_turn()
                         interrupt_flushes += 1
                         await self._telemetry.record_turn(interrupt_flush_ms=flush_ms)
-                    elif active_turn_task is not None:
-                        finished_turn = active_turn_task
-                        active_turn_task = None
-                        adapter.set_active_stream_task(None)
-                        pending_end_reason = None
-                        if not finished_turn.cancelled():
-                            turn_exc = finished_turn.exception()
-                            if turn_exc is not None:
-                                raise turn_exc
+                    elif active_turn_task is not None and await _harvest_finished_turn():
+                        break
 
                     turns += 1
                     if inbound.is_injection_flagged:
