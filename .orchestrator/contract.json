@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0.0",
+  "task_id": "trunk-09-mvp",
+  "author_id": "agent-author",
+  "objective": "Build, harden, and prepare TRUNK 09 (Twilio ConversationRelay + All-LLM Adapter + Positive-Only 14-Node FSM + Neon Postgres + Noir Status UI + CI/Docker/Fly.io) by Jan 4, 2027.",
+  "status": "in_progress",
+  "current_wave": 1,
+  "max_retries": 3,
+  "git_branch": "main",
+  "last_commit": null,
+  "created_at": "2026-12-24T18:29:49Z",
+  "updated_at": "2026-12-24T18:29:49Z",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "ruff check . and pytest -q exit 0 across FSM, All-LLM router/failover, ConversationRelay WS, ingress auth, privacy/erasure, admission/spend caps, sanitizer/SFX, and TEST-004 Tier 1 (0 locked literals & 0 forbidden_topics)",
+      "passes": false,
+      "status": "pending",
+      "command": null,
+      "exit_code": null,
+      "evidence": null,
+      "evaluator_id": null
+    },
+    {
+      "id": "c2",
+      "text": "TEST-004 v2 n=100 multi-turn Hinglish/sycophancy/confirmation red-team harness runs and outputs exact Clopper-Pearson 95% upper bounds",
+      "passes": false,
+      "status": "pending",
+      "command": null,
+      "exit_code": null,
+      "evidence": null,
+      "evaluator_id": null
+    },
+    {
+      "id": "c3",
+      "text": "Security audit and static checks report 0 unresolved High/Critical findings and zero leaked secrets",
+      "passes": false,
+      "status": "pending",
+      "command": null,
+      "exit_code": null,
+      "evidence": null,
+      "evaluator_id": null
+    },
+    {
+      "id": "c4",
+      "text": "Dockerfile, fly.toml (iad, min_machines_running=1), GitHub Actions CI, README.md, PRIVACY.md, and LICENSE are complete and validated",
+      "passes": false,
+      "status": "pending",
+      "command": null,
+      "exit_code": null,
+      "evidence": null,
+      "evaluator_id": null
+    }
+  ],
+  "waves": [
+    {
+      "wave": 1,
+      "skills": [
+        "writing-plans",
+        "api-and-interface-design"
+      ],
+      "status": "in_progress",
+      "retries": 0,
+      "updated_at": "2026-12-24T18:29:49Z"
+    }
+  ],
+  "decisions": [],
+  "rejected_approaches": [],
+  "blockers": []
+}

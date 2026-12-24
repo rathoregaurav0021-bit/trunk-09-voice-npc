@@ -1,0 +1,28 @@
+# Orchestrator State: `trunk-09-mvp`
+
+- **Updated**: 2026-12-24T18:29:49Z
+- **Current Wave**: 1
+- **Status**: `in_progress`
+- **Branch**: `main`
+- **Last Commit**: `none`
+
+## Objective (Original Spec — Re-read Every Wave)
+Build, harden, and prepare TRUNK 09 (Twilio ConversationRelay + All-LLM Adapter + Positive-Only 14-Node FSM + Neon Postgres + Noir Status UI + CI/Docker/Fly.io) by Jan 4, 2027.
+
+## Criteria Status (Default-FAIL — Authoritative Source: `contract.json`)
+- [ ] `c1` (pending): ruff check . and pytest -q exit 0 across FSM, All-LLM router/failover, ConversationRelay WS, ingress auth, privacy/erasure, admission/spend caps, sanitizer/SFX, and TEST-004 Tier 1 (0 locked literals & 0 forbidden_topics)
+- [ ] `c2` (pending): TEST-004 v2 n=100 multi-turn Hinglish/sycophancy/confirmation red-team harness runs and outputs exact Clopper-Pearson 95% upper bounds
+- [ ] `c3` (pending): Security audit and static checks report 0 unresolved High/Critical findings and zero leaked secrets
+- [ ] `c4` (pending): Dockerfile, fly.toml (iad, min_machines_running=1), GitHub Actions CI, README.md, PRIVACY.md, and LICENSE are complete and validated
+
+## Active / Completed Waves
+- Wave 1 (`in_progress`): skills=writing-plans, api-and-interface-design (retries=0, updated=2026-12-24T18:29:49Z)
+
+## Architectural Decisions
+- None recorded.
+
+## Rejected Approaches & Vetoes (Durable Across Compaction)
+- None recorded.
+
+## Open Blockers
+- None.
