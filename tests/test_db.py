@@ -1,0 +1,100 @@
+"""Tests for Postgres DDL, in-memory fallback stores, and PostgresStore outage degradation."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from tests.conftest import TEST_PEPPER
+
+from trunk09.db import InMemoryCallerStore, InMemoryMetricsStore, InMemoryNonceStore, PostgresStore
+from trunk09.security import hash_call_sid, hash_caller
+from trunk09.types import CallerState, CallMetricRecord, EndedReason, Jti, NodeId, SessionId
+
+
+def test_migration_sql_has_tables_indexes_and_checks() -> None:
+    sql = Path("migrations/001_init.sql").read_text(encoding="utf-8")
+    for token in (
+        "CREATE TABLE IF NOT EXISTS caller_state",
+        "CREATE TABLE IF NOT EXISTS call_metrics",
+        "CREATE TABLE IF NOT EXISTS jwt_nonces",
+        "jti               UUID PRIMARY KEY",
+        "INCLUDE (est_cost_usd)",
+        "C3_ENDING_OTHER",
+        "idx_caller_state_expires_at",
+    ):
+        assert token in sql
+    # Avoid blank-padded CHAR(64)
+    assert "CHAR(64)" not in sql
+
+
+async def test_in_memory_caller_store_crud_and_erasure() -> None:
+    store = InMemoryCallerStore(max_entries=2)
+    h1 = hash_caller(TEST_PEPPER, "+14155550111")
+    h2 = hash_caller(TEST_PEPPER, "+14155550112")
+    h3 = hash_caller(TEST_PEPPER, "+14155550113")
+
+    assert await store.get(h1) is None
+    await store.upsert(CallerState(caller_hash=str(h1), call_count=1, current_node=NodeId.C1_TIFFIN_CLUE))
+    await store.upsert(CallerState(caller_hash=str(h2), call_count=2))
+    await store.upsert(CallerState(caller_hash=str(h3), call_count=1))
+    # Bounded LRU evicted h1
+    assert await store.get(h1) is None
+    assert (await store.get(h2)).call_count == 2  # type: ignore[union-attr]
+    assert await store.delete(h2)
+    assert await store.get(h2) is None
+    assert not await store.delete(h2)
+
+
+async def test_in_memory_nonce_atomic_claim_and_reconnect() -> None:
+    store = InMemoryNonceStore()
+    jti = Jti("12345678-1234-5678-1234-567812345678")
+    call = hash_call_sid(TEST_PEPPER, "CA_NONCE")
+    other_call = hash_call_sid(TEST_PEPPER, "CA_OTHER")
+    sess = SessionId("VX_1")
+    exp = datetime.now(UTC) + timedelta(minutes=2)
+
+    assert await store.claim_initial(jti, call, sess, exp)
+    # Replay rejected
+    assert not await store.claim_initial(jti, call, sess, exp)
+    # Valid reconnect 1..5
+    assert not await store.verify_reconnect(jti, other_call, sess, 1)
+    assert not await store.verify_reconnect(jti, call, SessionId("WRONG"), 1)
+    for attempt in range(1, 6):
+        assert await store.verify_reconnect(jti, call, sess, attempt)
+    # 6th reconnect rejected
+    assert not await store.verify_reconnect(jti, call, sess, 5)
+
+
+async def test_in_memory_metrics_store() -> None:
+    store = InMemoryMetricsStore()
+    caller = hash_caller(TEST_PEPPER, "+14155550115")
+    await store.record(
+        CallMetricRecord(
+            call_sid_hash=str(hash_call_sid(TEST_PEPPER, "CA_M1")),
+            caller_hash=str(caller),
+            duration_sec=120,
+            turns=4,
+            p50_e2e_ms=800,
+            est_cost_usd=Decimal("0.00250"),
+            ended_reason=EndedReason.NORMAL,
+        )
+    )
+    since = datetime.now(UTC) - timedelta(hours=1)
+    assert await store.count_caller_calls_since(caller, since) == 1
+    assert await store.sum_cost_since(since) == Decimal("0.00250")
+    snap = await store.summary_snapshot()
+    assert snap["callsLast24h"] == 1
+
+
+async def test_postgres_store_falls_back_gracefully_on_connect_error() -> None:
+    repo = PostgresStore("postgresql://invalid:invalid@127.0.0.1:5432/none")
+    with patch("trunk09.db.postgres.asyncpg.create_pool", new=AsyncMock(side_effect=OSError("down"))):
+        connected = await repo.connect()
+    assert not connected
+    caller = hash_caller(TEST_PEPPER, "+14155550120")
+    await repo.upsert(CallerState(caller_hash=str(caller), call_count=1))
+    loaded = await repo.get(caller)
+    assert loaded is not None and loaded.call_count == 1
+    assert await repo.delete(caller)
+    assert await repo.get(caller) is None

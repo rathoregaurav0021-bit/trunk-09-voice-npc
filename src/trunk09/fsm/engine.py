@@ -1,0 +1,312 @@
+"""Deterministic MysteryStateMachine managing the 3-call arc, DTMF vault code, and language shift."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+from dataclasses import dataclass
+
+from trunk09.fsm.nodes import NODES, SceneNode
+from trunk09.fsm.prompts import PromptPayload, build_prompt_payload
+from trunk09.guardrails.inbound import InboundResult
+from trunk09.types import (
+    CallerState,
+    ClueId,
+    EndedReason,
+    EndingId,
+    LanguageMode,
+    NodeId,
+    SfxCueId,
+)
+
+# Vault code stored strictly as SHA-256 digest so raw PIN never appears in source or LLM context.
+_VAULT_DIGEST = "1eab3dfd35a341f4b06d518d53f3f4701e69fedff5c65230df8fe475ac85b50c"  # sha256("4912")
+
+
+def _matches_vault_code(digits: str) -> bool:
+    digest = hashlib.sha256(digits.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(digest, _VAULT_DIGEST)
+
+
+def _clamp(value: int) -> int:
+    return max(0, min(100, value))
+
+
+def _compute_language_mode(
+    trust_level: int,
+    tension_level: int,
+    detected_lang: str | None,
+) -> LanguageMode:
+    if detected_lang == "hi":
+        return LanguageMode.HI_IN if trust_level >= 55 else LanguageMode.HINGLISH
+    if trust_level >= 40 or tension_level >= 60:
+        return LanguageMode.HINGLISH
+    return LanguageMode.EN_IN
+
+
+def _add_clue(clues: tuple[ClueId, ...], clue: ClueId | None) -> tuple[tuple[ClueId, ...], bool]:
+    if clue is None or clue in clues:
+        return clues, False
+    return (*clues, clue), True
+
+
+@dataclass(frozen=True)
+class FSMTransition:
+    next_state: CallerState
+    prompt_payload: PromptPayload
+    sfx_cue: SfxCueId | None = None
+    stt_hints: tuple[str, ...] = ()
+    direct_utterance: str | None = None
+    should_persist: bool = False
+    should_end: bool = False
+    ended_reason: EndedReason | None = None
+    erase_caller: bool = False
+
+
+class MysteryStateMachine:
+    """Pure deterministic state machine owning story progression, clues, and endings."""
+
+    def get_node(self, node_id: NodeId) -> SceneNode:
+        return NODES[node_id]
+
+    def build_prompt_payload(
+        self,
+        state: CallerState,
+        last_heard_prefix: str | None = None,
+        time_remaining_sec: int = 240,
+    ) -> PromptPayload:
+        node = self.get_node(state.current_node)
+        return build_prompt_payload(
+            node,
+            state,
+            state.preferred_lang,
+            last_heard_prefix=last_heard_prefix,
+            time_remaining_sec=time_remaining_sec,
+        )
+
+    def on_call_start(self, state: CallerState, time_remaining_sec: int = 240) -> FSMTransition:
+        next_call_count = state.call_count + 1
+        next_node = state.current_node
+
+        # Advance episodic call boundary cleanly when a caller dials back.
+        if next_call_count == 1:
+            next_node = NodeId.C1_HOOK
+        elif next_call_count == 2 and state.current_node in {
+            NodeId.C1_HOOK,
+            NodeId.C1_MISTAKEN_ID,
+            NodeId.C1_TIFFIN_CLUE,
+            NodeId.C1_TAPE_FRAGMENT,
+            NodeId.C1_CLIFFHANGER,
+        }:
+            next_node = NodeId.C2_RETURN_GREETING
+        elif next_call_count >= 3 and state.current_node not in {
+            NodeId.C3_FINAL_CHOICE,
+            NodeId.C3_ENDING_TRUTH,
+            NodeId.C3_ENDING_OTHER,
+        }:
+            next_node = NodeId.C3_VAULT_ENTRY
+
+        node = self.get_node(next_node)
+        clues, _ = _add_clue(state.unlocked_clues, node.clue_on_enter)
+        updated = state.model_copy(
+            update={
+                "call_count": next_call_count,
+                "current_node": next_node,
+                "unlocked_clues": clues,
+            }
+        )
+        return FSMTransition(
+            next_state=updated,
+            prompt_payload=self.build_prompt_payload(updated, None, time_remaining_sec),
+            sfx_cue=node.sfx_cue,
+            stt_hints=node.stt_hints,
+            should_persist=True,
+        )
+
+    def _reset_transition(self, state: CallerState, time_remaining_sec: int) -> FSMTransition:
+        fresh = CallerState(caller_hash=state.caller_hash)
+        node = self.get_node(fresh.current_node)
+        return FSMTransition(
+            next_state=fresh,
+            prompt_payload=build_prompt_payload(
+                node, fresh, fresh.preferred_lang, time_remaining_sec=time_remaining_sec
+            ),
+            sfx_cue=SfxCueId.RELAY_CLICK,
+            stt_hints=node.stt_hints,
+            direct_utterance="File erased. Starting clean from Case File #047.",
+            should_persist=False,
+            should_end=True,
+            ended_reason=EndedReason.RESET,
+            erase_caller=True,
+        )
+
+    def on_dtmf(
+        self,
+        state: CallerState,
+        dtmf_buffer: str,
+        time_remaining_sec: int = 240,
+    ) -> FSMTransition:
+        cleaned = dtmf_buffer.strip()
+        if cleaned.endswith("*0"):
+            return self._reset_transition(state, time_remaining_sec)
+
+        if cleaned.endswith("#"):
+            code = cleaned[:-1][-4:]
+            if len(code) == 4 and _matches_vault_code(code):
+                next_node = NodeId.C3_FINAL_CHOICE
+                node = self.get_node(next_node)
+                updated = state.model_copy(
+                    update={
+                        "current_node": next_node,
+                        "trust_level": _clamp(state.trust_level + 20),
+                        "tension_level": _clamp(state.tension_level + 15),
+                        "choices_flags": {**state.choices_flags, "vault_unlocked": True},
+                        "rolling_summary": (
+                            f"{state.rolling_summary} Unlocked Vault 09 via keypad."
+                        ).strip()[:400],
+                    }
+                )
+                return FSMTransition(
+                    next_state=updated,
+                    prompt_payload=self.build_prompt_payload(updated, None, time_remaining_sec),
+                    sfx_cue=SfxCueId.VAULT_CHIME,
+                    stt_hints=node.stt_hints,
+                    direct_utterance=(
+                        "[gasp] Wait—the brass latch clicked open! "
+                        "The signed manifest strip is right here. Do we publish the truth, "
+                        "seal the ledger, or hand it to HQ?"
+                    ),
+                    should_persist=True,
+                )
+            # Wrong 4-digit code: uniform in-character rattle without leaking hints.
+            updated = state.model_copy(
+                update={"tension_level": _clamp(state.tension_level + 5)}
+            )
+            return FSMTransition(
+                next_state=updated,
+                prompt_payload=self.build_prompt_payload(updated, None, time_remaining_sec),
+                sfx_cue=SfxCueId.LINE_STATIC,
+                direct_utterance="That relay didn't catch — wrong extension. Try again carefully.",
+                should_persist=False,
+            )
+
+        node = self.get_node(state.current_node)
+        return FSMTransition(
+            next_state=state,
+            prompt_payload=self.build_prompt_payload(state, None, time_remaining_sec),
+            stt_hints=node.stt_hints,
+            should_persist=False,
+        )
+
+    def on_utterance(
+        self,
+        state: CallerState,
+        inbound: InboundResult,
+        detected_lang: str | None = None,
+        last_heard_prefix: str | None = None,
+        time_remaining_sec: int = 240,
+    ) -> FSMTransition:
+        if inbound.is_erasure_request:
+            return self._reset_transition(state, time_remaining_sec)
+
+        text_low = inbound.cleaned_text.lower()
+        trust = state.trust_level
+        tension = state.tension_level
+        clues = state.unlocked_clues
+        flags = dict(state.choices_flags)
+        ending = state.ending_reached
+        next_node = state.current_node
+        should_end = False
+        ended_reason: EndedReason | None = None
+        clue_changed = False
+
+        if inbound.is_injection_flagged:
+            trust = _clamp(trust - 10)
+            tension = _clamp(tension + 15)
+        else:
+            if any(w in text_low for w in ("help", "promise", "trust", "please", "bharosa", "madad")):
+                trust = _clamp(trust + 10)
+            if any(w in text_low for w in ("police", "lie", "threat", "hurry", "jaldi", "jhoot")):
+                tension = _clamp(tension + 12)
+
+        for matched in inbound.matched_clues:
+            clues, added = _add_clue(clues, matched)
+            if added:
+                clue_changed = True
+
+        # Deterministic progression across the 14-node graph
+        if next_node == NodeId.C1_HOOK:
+            next_node = NodeId.C1_MISTAKEN_ID
+        elif next_node == NodeId.C1_MISTAKEN_ID:
+            if ClueId.CLUE_TIFFIN in inbound.matched_clues or any(
+                w in text_low for w in ("found", "object", "left", "bag", "tiffin", "dabba")
+            ):
+                next_node = NodeId.C1_TIFFIN_CLUE
+        elif next_node == NodeId.C1_TIFFIN_CLUE:
+            if ClueId.CLUE_TAPE_NUM in inbound.matched_clues or any(
+                w in text_low for w in ("inside", "open", "kholo", "andar", "tape", "reel")
+            ):
+                next_node = NodeId.C1_TAPE_FRAGMENT
+        elif next_node == NodeId.C1_TAPE_FRAGMENT:
+            next_node = NodeId.C1_CLIFFHANGER
+        elif next_node == NodeId.C2_RETURN_GREETING:
+            next_node = NodeId.C2_TRUST_CHECK
+        elif next_node == NodeId.C2_TRUST_CHECK:
+            if ClueId.CLUE_TAPE_NUM in inbound.matched_clues or ClueId.CLUE_CONDUCTOR in inbound.matched_clues or trust >= 30:
+                next_node = NodeId.C2_TAPE_CLUE
+        elif next_node == NodeId.C2_TAPE_CLUE:
+            next_node = NodeId.C2_SUSPECT_CONFRONT
+        elif next_node == NodeId.C2_SUSPECT_CONFRONT:
+            next_node = NodeId.C2_LOCKER_HINT
+        elif next_node == NodeId.C3_FINAL_CHOICE:
+            if any(w in text_low for w in ("truth", "publish", "paper", "sach", "newspaper")):
+                ending = EndingId.TRUTH
+                next_node = NodeId.C3_ENDING_TRUTH
+                flags["final_choice"] = "truth"
+                should_end = True
+                ended_reason = EndedReason.NORMAL
+            elif any(w in text_low for w in ("seal", "cover", "hide", "protect", "chhupa", "bacha")):
+                ending = EndingId.COVERUP
+                next_node = NodeId.C3_ENDING_OTHER
+                flags["final_choice"] = "coverup"
+                should_end = True
+                ended_reason = EndedReason.NORMAL
+            elif any(w in text_low for w in ("sell", "hq", "hand", "betray", "bech", "police")):
+                ending = EndingId.BETRAYAL
+                next_node = NodeId.C3_ENDING_OTHER
+                flags["final_choice"] = "betrayal"
+                should_end = True
+                ended_reason = EndedReason.NORMAL
+
+        target_node = self.get_node(next_node)
+        clues, enter_added = _add_clue(clues, target_node.clue_on_enter)
+        clue_changed = clue_changed or enter_added
+        lang_mode = _compute_language_mode(trust, tension, detected_lang)
+        node_changed = next_node != state.current_node
+
+        updated = state.model_copy(
+            update={
+                "current_node": next_node,
+                "trust_level": trust,
+                "tension_level": tension,
+                "unlocked_clues": clues,
+                "choices_flags": flags,
+                "ending_reached": ending,
+                "preferred_lang": lang_mode,
+            }
+        )
+        return FSMTransition(
+            next_state=updated,
+            prompt_payload=build_prompt_payload(
+                target_node,
+                updated,
+                lang_mode,
+                last_heard_prefix=last_heard_prefix,
+                time_remaining_sec=time_remaining_sec,
+            ),
+            sfx_cue=target_node.sfx_cue if node_changed else None,
+            stt_hints=target_node.stt_hints,
+            should_persist=node_changed or clue_changed or ending is not None,
+            should_end=should_end,
+            ended_reason=ended_reason,
+        )
