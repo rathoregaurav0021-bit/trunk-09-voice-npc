@@ -25,6 +25,7 @@ ALLOWED_LOG_FIELDS: frozenset[str] = frozenset(
         "stt_ms",
         "vad_wait_ms",
         "llm_ttft_ms",
+        "first_phrase_ms",
         "tts_ttfb_ms",
         "e2e_ms",
         "interrupt_flush_ms",

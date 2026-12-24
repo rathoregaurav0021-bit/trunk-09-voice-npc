@@ -13,6 +13,7 @@ from trunk09.guardrails.outbound import (
     EL_V4_TAG_ALLOWLIST,
     UNIFORM_BUG_FALLBACK,
     OutboundResult,
+    StreamingOutboundSanitizer,
     sanitize_outbound,
 )
 
@@ -22,6 +23,7 @@ __all__ = [
     "UNIFORM_BUG_FALLBACK",
     "InboundResult",
     "OutboundResult",
+    "StreamingOutboundSanitizer",
     "canonicalize_text",
     "detect_erasure_intent",
     "detect_injection_attempt",

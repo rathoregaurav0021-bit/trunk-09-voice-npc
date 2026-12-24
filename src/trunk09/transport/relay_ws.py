@@ -20,7 +20,11 @@ from trunk09.errors import ErrorCode, Trunk09Error
 from trunk09.fsm.engine import MysteryStateMachine
 from trunk09.fsm.prompts import PromptPayload
 from trunk09.guardrails.inbound import sanitize_inbound
-from trunk09.guardrails.outbound import UNIFORM_BUG_FALLBACK, sanitize_outbound
+from trunk09.guardrails.outbound import (
+    UNIFORM_BUG_FALLBACK,
+    StreamingOutboundSanitizer,
+    sanitize_outbound,
+)
 from trunk09.llm.protocol import (
     LLMMessage,
     LLMRequest,
@@ -307,10 +311,31 @@ class CallSessionRunner:
 
                 turn_t0 = time.perf_counter()
                 ttft_ms: int | None = None
+                first_phrase_ms: int | None = None
                 click_sent = False
                 collected: list[str] = []
                 req = self._build_llm_request(prompt_payload, user_text)
                 canary_tokens = self._settings.parsed_canary_tokens()
+                sanitizer = StreamingOutboundSanitizer(canary_tokens)
+                sent_any_token = False
+                sent_last = False
+                aborted_on_canary = False
+                fallback_stripped = False
+
+                async def _emit_canary_abort() -> None:
+                    nonlocal aborted_on_canary, sent_any_token, sent_last, canary_tripwires
+                    aborted_on_canary = True
+                    sent_any_token = True
+                    sent_last = True
+                    canary_tripwires += 1
+                    log_event(
+                        "canary_tripwire",
+                        level="ERROR",
+                        call_id_hash=str(call_sid_hash),
+                        error_code=ErrorCode.CRITICAL_PROMPT_BUG.value,
+                        fsm_node=node_value,
+                    )
+                    await adapter.send_tts_chunk(UNIFORM_BUG_FALLBACK, last=True)
 
                 async def _silence_cue() -> None:
                     nonlocal click_sent
@@ -328,41 +353,67 @@ class CallSessionRunner:
                     async for chunk in self._llm_router.stream_with_fallback(req):
                         used_provider = chunk.provider.value
                         used_model = chunk.model
+                        if chunk.is_final and chunk.usage is not None and not usage_recorded:
+                            usage_recorded = True
+                            cost = estimate_cost_for_model(used_model, chunk.usage)
+                            total_cost += cost
+                            await self._admission.record_spend(cost)
+                        if sent_last:
+                            continue
+                        pending = []
                         if chunk.delta:
                             if ttft_ms is None:
                                 ttft_ms = int((time.perf_counter() - turn_t0) * 1000.0)
                                 cue_task.cancel()
                             collected.append(chunk.delta)
-                        if chunk.is_final and chunk.usage is not None:
-                            usage_recorded = True
-                            cost = estimate_cost_for_model(used_model, chunk.usage)
-                            total_cost += cost
-                            await self._admission.record_spend(cost)
+                            pending.extend(sanitizer.feed(chunk.delta))
+                        if chunk.is_final and not any(p.canary_tripwire for p in pending):
+                            tail = sanitizer.finish()
+                            if tail is not None:
+                                pending.append(tail)
+                        for idx, phrase in enumerate(pending):
+                            if phrase.canary_tripwire:
+                                await _emit_canary_abort()
+                                break
+                            if phrase.safe_text:
+                                if first_phrase_ms is None:
+                                    first_phrase_ms = int(
+                                        (time.perf_counter() - turn_t0) * 1000.0
+                                    )
+                                is_final_token = chunk.is_final and idx == len(pending) - 1
+                                await adapter.send_tts_chunk(phrase.safe_text, last=is_final_token)
+                                sent_any_token = True
+                                if is_final_token:
+                                    sent_last = True
+                        if aborted_on_canary:
+                            break
 
-                    raw_reply = "".join(collected).strip() or _LLM_FALLBACK_LINE
-                    out = sanitize_outbound(raw_reply, canary_tokens)
-                    if out.stripped_markup:
-                        guardrail_blocks += 1
-                    if out.canary_tripwire:
-                        canary_tripwires += 1
-                        log_event(
-                            "canary_tripwire",
-                            level="ERROR",
-                            call_id_hash=str(call_sid_hash),
-                            error_code=ErrorCode.CRITICAL_PROMPT_BUG.value,
-                            fsm_node=node_value,
-                        )
-                        await adapter.send_tts_chunk(UNIFORM_BUG_FALLBACK, last=True)
-                    else:
-                        await adapter.send_tts_chunk(out.safe_text, last=True)
+                    if not aborted_on_canary and not sent_last:
+                        tail = sanitizer.finish()
+                        if tail is not None and tail.canary_tripwire:
+                            await _emit_canary_abort()
+                        elif tail is not None and tail.safe_text:
+                            if first_phrase_ms is None:
+                                first_phrase_ms = int((time.perf_counter() - turn_t0) * 1000.0)
+                            await adapter.send_tts_chunk(tail.safe_text, last=True)
+                            sent_any_token = True
+                            sent_last = True
+                        elif sent_any_token:
+                            await adapter.send_tts_chunk("", last=True)
+                            sent_last = True
+                        else:
+                            fallback_out = sanitize_outbound(_LLM_FALLBACK_LINE, canary_tokens)
+                            fallback_stripped = fallback_out.stripped_markup
+                            await adapter.send_tts_chunk(fallback_out.safe_text, last=True)
+                            sent_last = True
 
                     e2e_ms = int((time.perf_counter() - turn_t0) * 1000.0)
                     e2e_samples.append(e2e_ms)
                     await self._telemetry.record_turn(
                         e2e_ms=e2e_ms,
                         llm_ttft_ms=ttft_ms,
-                        canary_tripwire=out.canary_tripwire,
-                        guardrail_block=out.stripped_markup,
+                        canary_tripwire=aborted_on_canary,
+                        guardrail_block=sanitizer.stripped_markup or fallback_stripped,
                         provider=used_provider,
                         model=used_model,
                     )
@@ -374,10 +425,11 @@ class CallSessionRunner:
                         provider=used_provider,
                         model=used_model,
                         llm_ttft_ms=ttft_ms,
+                        first_phrase_ms=first_phrase_ms,
                         e2e_ms=e2e_ms,
                         fsm_node=node_value,
                         language_mode=lang_value,
-                        canary_tripwire=out.canary_tripwire,
+                        canary_tripwire=aborted_on_canary,
                     )
                 except asyncio.CancelledError:
                     cancelled = True
@@ -390,9 +442,14 @@ class CallSessionRunner:
                         call_id_hash=str(call_sid_hash),
                         error_code=exc.code.value,
                     )
-                    await adapter.play_sfx(SfxCueId.LINE_STATIC)
-                    await adapter.send_tts_chunk(_LLM_FALLBACK_LINE, last=True)
+                    if not sent_last:
+                        await adapter.play_sfx(SfxCueId.LINE_STATIC)
+                        fallback_text = (" " if sent_any_token else "") + _LLM_FALLBACK_LINE
+                        await adapter.send_tts_chunk(fallback_text, last=True)
+                        sent_last = True
                 finally:
+                    if sanitizer.stripped_markup or fallback_stripped:
+                        guardrail_blocks += 1
                     cue_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await cue_task

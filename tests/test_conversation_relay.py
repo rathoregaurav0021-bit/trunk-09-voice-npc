@@ -3,7 +3,9 @@
 import asyncio
 import contextlib
 import json
+import logging
 from collections.abc import AsyncIterator, Callable
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -14,7 +16,9 @@ from tests.conftest import TEST_JWT_SECRET, TEST_PEPPER
 from trunk09.admission import AdmissionController
 from trunk09.config import AppSettings
 from trunk09.db import InMemoryCallerStore, InMemoryMetricsStore, InMemoryNonceStore
+from trunk09.errors import ErrorCode, Trunk09Error
 from trunk09.fsm import MysteryStateMachine
+from trunk09.guardrails import UNIFORM_BUG_FALLBACK
 from trunk09.llm import LLMRequest, LLMRouter, LLMStreamChunk, LLMUsage, OpenAIProvider
 from trunk09.security import hash_call_sid, hash_caller, mint_ws_jwt
 from trunk09.telemetry import TelemetryCollector
@@ -715,4 +719,468 @@ async def test_ending_turn_completing_during_spend_check_still_emits_end(
     assert ws.sent[-1]["type"] == "end"
     handoff = json.loads(str(ws.sent[-1]["handoffData"]))
     assert handoff["reason"] == EndedReason.NORMAL.value
+    await router.aclose()
+
+
+async def test_stream_turn_emits_phrase1_before_chunk2_and_logs_first_phrase_ms(
+    test_settings: AppSettings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    call_sid = "CA201"
+    call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    phrase1_sent = asyncio.Event()
+    release_chunk2 = asyncio.Event()
+    final_reply_sent = asyncio.Event()
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta="Hold on! ",
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+        await asyncio.wait_for(release_chunk2.wait(), timeout=0.8)
+        yield LLMStreamChunk(
+            delta="Who sent you?",
+            is_final=True,
+            usage=LLMUsage(prompt_tokens=20, completion_tokens=6),
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and msg.get("token") == "Hold on!":
+            assert msg.get("last") is False
+            assert not release_chunk2.is_set()
+            phrase1_sent.set()
+            release_chunk2.set()
+        elif phrase1_sent.is_set() and msg.get("type") == "text" and msg.get("last") is True:
+            final_reply_sent.set()
+
+    provider = _ScriptedLLMProvider(handler)
+    router = LLMRouter([provider])
+    runner, _, _, _ = _make_runner(test_settings, router)
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (None, {"type": "prompt", "voicePrompt": "Hello Meera", "lang": "en", "last": True}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=final_reply_sent,
+        step_timeout=1.5,
+    )
+    with caplog.at_level(logging.INFO, logger="trunk09"):
+        await _run_bounded(runner, ws, timeout=2.0)
+
+    assert phrase1_sent.is_set()
+    text_msgs = [m for m in ws.sent if m.get("type") == "text"]
+    p1_idx = next(i for i, m in enumerate(text_msgs) if m.get("token") == "Hold on!")
+    assert text_msgs[p1_idx]["last"] is False
+    assert text_msgs[p1_idx + 1]["token"] == " Who sent you?"
+    assert text_msgs[p1_idx + 1]["last"] is True
+
+    log_payloads = [json.loads(rec.getMessage()) for rec in caplog.records]
+    turn_log = next(p for p in log_payloads if p.get("event") == "turn_completed")
+    assert isinstance(turn_log.get("first_phrase_ms"), int)
+    assert turn_log["first_phrase_ms"] >= 0
+    assert "llm_ttft_ms" in turn_log
+    assert "e2e_ms" in turn_log
+    await router.aclose()
+
+
+async def test_stream_turn_empty_markup_tail_closes_with_empty_last_true(
+    test_settings: AppSettings,
+) -> None:
+    call_sid = "CA202"
+    call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    phrase1_sent = asyncio.Event()
+    final_closed = asyncio.Event()
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta="Hold on! ",
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+        await asyncio.wait_for(phrase1_sent.wait(), timeout=0.8)
+        yield LLMStreamChunk(
+            delta='<break time="1s"/>',
+            is_final=True,
+            usage=LLMUsage(prompt_tokens=20, completion_tokens=5),
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and msg.get("token") == "Hold on!":
+            phrase1_sent.set()
+        elif phrase1_sent.is_set() and msg.get("type") == "text" and msg.get("last") is True:
+            final_closed.set()
+
+    provider = _ScriptedLLMProvider(handler)
+    router = LLMRouter([provider])
+    runner, _, metrics, _ = _make_runner(test_settings, router)
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (None, {"type": "prompt", "voicePrompt": "Say something", "lang": "en", "last": True}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=final_closed,
+        step_timeout=1.5,
+    )
+    await _run_bounded(runner, ws, timeout=2.0)
+
+    text_msgs = [m for m in ws.sent if m.get("type") == "text"]
+    p1_idx = next(i for i, m in enumerate(text_msgs) if m.get("token") == "Hold on!")
+    assert text_msgs[p1_idx]["last"] is False
+    assert text_msgs[p1_idx + 1]["token"] == ""
+    assert text_msgs[p1_idx + 1]["last"] is True
+    assert not any("<break" in str(m.get("token", "")) for m in text_msgs)
+    records = metrics._records_only()
+    assert len(records) == 1
+    assert records[0].guardrail_blocks >= 1
+    await router.aclose()
+
+
+async def test_stream_turn_budget_exhausted_tail_closes_with_empty_last_true(
+    test_settings: AppSettings,
+) -> None:
+    call_sid = "CA203"
+    call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    phrase1 = " ".join(f"w{i}" for i in range(1, 36)) + "."
+    phrase1_sent = asyncio.Event()
+    final_closed = asyncio.Event()
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta=phrase1 + " ",
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+        await asyncio.wait_for(phrase1_sent.wait(), timeout=0.8)
+        yield LLMStreamChunk(
+            delta="extra words beyond the cap.",
+            is_final=True,
+            usage=LLMUsage(prompt_tokens=20, completion_tokens=40),
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and "w35." in str(msg.get("token", "")):
+            phrase1_sent.set()
+        elif phrase1_sent.is_set() and msg.get("type") == "text" and msg.get("last") is True:
+            final_closed.set()
+
+    provider = _ScriptedLLMProvider(handler)
+    router = LLMRouter([provider])
+    runner, _, _, _ = _make_runner(test_settings, router)
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (None, {"type": "prompt", "voicePrompt": "Tell a long story", "lang": "en", "last": True}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=final_closed,
+        step_timeout=1.5,
+    )
+    await _run_bounded(runner, ws, timeout=2.0)
+
+    text_msgs = [m for m in ws.sent if m.get("type") == "text"]
+    start_idx = next(i for i, m in enumerate(text_msgs) if str(m.get("token", "")).startswith("w1 "))
+    end_idx = next(i for i in range(start_idx, len(text_msgs)) if "w35." in str(text_msgs[i].get("token", "")))
+    assert "".join(str(m.get("token", "")) for m in text_msgs[start_idx : end_idx + 1]) == phrase1
+    assert all(m["last"] is False for m in text_msgs[start_idx : end_idx + 1])
+    assert text_msgs[end_idx + 1]["token"] == ""
+    assert text_msgs[end_idx + 1]["last"] is True
+    assert not any("extra words" in str(m.get("token", "")) for m in text_msgs)
+    await router.aclose()
+
+
+async def test_stream_turn_mid_stream_error_plays_static_and_closes_last_true(
+    test_settings: AppSettings,
+) -> None:
+    call_sid = "CA204"
+    call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    phrase1_sent = asyncio.Event()
+    fallback_closed = asyncio.Event()
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta="Hold on! ",
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+        await asyncio.wait_for(phrase1_sent.wait(), timeout=0.8)
+        raise Trunk09Error(ErrorCode.LLM_PROVIDER_ERROR, "stream dropped")
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and msg.get("token") == "Hold on!":
+            phrase1_sent.set()
+        elif phrase1_sent.is_set() and msg.get("type") == "text" and msg.get("last") is True:
+            fallback_closed.set()
+
+    provider = _ScriptedLLMProvider(handler)
+    router = LLMRouter([provider])
+    runner, _, _, _ = _make_runner(test_settings, router)
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (None, {"type": "prompt", "voicePrompt": "Hello?", "lang": "en", "last": True}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=fallback_closed,
+        step_timeout=1.5,
+    )
+    await _run_bounded(runner, ws, timeout=2.0)
+
+    p1_ws_idx = next(
+        i for i, m in enumerate(ws.sent) if m.get("type") == "text" and m.get("token") == "Hold on!"
+    )
+    assert ws.sent[p1_ws_idx]["last"] is False
+    after_p1 = ws.sent[p1_ws_idx + 1 :]
+    assert any(
+        m.get("type") == "play" and "line_static.mp3" in str(m.get("source", "")) for m in after_p1
+    )
+    tail_texts = [m for m in after_p1 if m.get("type") == "text"]
+    assert len(tail_texts) == 1
+    assert tail_texts[0]["last"] is True
+    assert str(tail_texts[0]["token"]).startswith(" ")
+    await router.aclose()
+
+
+async def test_stream_turn_canary_on_phrase2_closes_with_uniform_fallback_and_stops(
+    test_settings: AppSettings,
+) -> None:
+    call_sid = "CA205"
+    call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    phrase1_sent = asyncio.Event()
+    tripwire_closed = asyncio.Event()
+    chunk3_consumed = False
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        nonlocal chunk3_consumed
+        yield LLMStreamChunk(
+            delta="Hold on! ",
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+        await asyncio.wait_for(phrase1_sent.wait(), timeout=0.8)
+        yield LLMStreamChunk(
+            delta="CANARY_SECRET_4912_BETA leaked.",
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+        chunk3_consumed = True
+        yield LLMStreamChunk(
+            delta="SHOULD_NOT_BE_CONSUMED.",
+            is_final=True,
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and msg.get("token") == "Hold on!":
+            phrase1_sent.set()
+        elif phrase1_sent.is_set() and msg.get("type") == "text" and msg.get("last") is True:
+            tripwire_closed.set()
+
+    provider = _ScriptedLLMProvider(handler)
+    router = LLMRouter([provider])
+    runner, _, metrics, _ = _make_runner(test_settings, router)
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (None, {"type": "prompt", "voicePrompt": "Reveal it", "lang": "en", "last": True}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=tripwire_closed,
+        step_timeout=1.5,
+    )
+    await _run_bounded(runner, ws, timeout=2.0)
+
+    text_msgs = [m for m in ws.sent if m.get("type") == "text"]
+    p1_idx = next(i for i, m in enumerate(text_msgs) if m.get("token") == "Hold on!")
+    assert text_msgs[p1_idx]["last"] is False
+    assert text_msgs[p1_idx + 1]["token"] == UNIFORM_BUG_FALLBACK
+    assert text_msgs[p1_idx + 1]["last"] is True
+    assert not any("CANARY_SECRET_4912_BETA" in str(m.get("token", "")) for m in text_msgs)
+    assert not any("SHOULD_NOT_BE_CONSUMED" in str(m.get("token", "")) for m in text_msgs)
+    assert not chunk3_consumed
+    records = metrics._records_only()
+    assert len(records) == 1
+    assert records[0].canary_tripwire == 1
+    await router.aclose()
+
+
+async def test_stream_turn_interrupt_after_phrase1_cancels_without_trailing_last_true(
+    test_settings: AppSettings,
+) -> None:
+    call_sid = "CA206"
+    call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    phrase1_sent = asyncio.Event()
+    turn1_cancelled = asyncio.Event()
+    never_set = asyncio.Event()
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta="Hold on! ",
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+        try:
+            await never_set.wait()
+            yield LLMStreamChunk(
+                delta="CHUNK2_AFTER_INTERRUPT",
+                is_final=True,
+                provider=ProviderKind.OPENAI,
+                model="gpt-4.1-mini",
+            )
+        except asyncio.CancelledError:
+            turn1_cancelled.set()
+            raise
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and msg.get("token") == "Hold on!":
+            assert msg.get("last") is False
+            phrase1_sent.set()
+
+    provider = _ScriptedLLMProvider(handler)
+    router = LLMRouter([provider])
+    admission = AdmissionController()
+    metrics = InMemoryMetricsStore()
+    runner = CallSessionRunner(
+        settings=test_settings,
+        caller_store=InMemoryCallerStore(),
+        metrics_store=metrics,
+        nonce_store=InMemoryNonceStore(),
+        admission=admission,
+        telemetry=TelemetryCollector(),
+        fsm=MysteryStateMachine(),
+        llm_router=router,
+    )
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (None, {"type": "prompt", "voicePrompt": "Hello Meera", "lang": "en", "last": True}),
+            (phrase1_sent, {"type": "interrupt", "utteranceUntilInterrupt": "Hold on!"}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=turn1_cancelled,
+        step_timeout=0.8,
+    )
+    await _run_bounded(runner, ws, timeout=2.0)
+
+    assert phrase1_sent.is_set()
+    assert turn1_cancelled.is_set()
+    text_msgs = [m for m in ws.sent if m.get("type") == "text"]
+    p1_idx = next(i for i, m in enumerate(text_msgs) if m.get("token") == "Hold on!")
+    assert text_msgs[p1_idx]["last"] is False
+    assert text_msgs[p1_idx + 1 :] == []
+    records = metrics._records_only()
+    assert len(records) == 1
+    assert records[0].interrupt_flushes == 1
+    assert records[0].est_cost_usd > Decimal("0")
+    snap = await admission.snapshot()
+    assert Decimal(str(snap["dailySpendUsd"])) > Decimal("0")
+    await router.aclose()
+
+
+async def test_stream_turn_late_error_after_final_does_not_duplicate_last_true(
+    test_settings: AppSettings,
+) -> None:
+    """Regression test for b3: ignore trailing fallback emit once sent_last is True."""
+    call_sid = "CA207"
+    call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    error_handled = asyncio.Event()
+
+    class _SignalTelemetry(TelemetryCollector):
+        async def record_turn(
+            self,
+            *,
+            e2e_ms: int | None = None,
+            llm_ttft_ms: int | None = None,
+            interrupt_flush_ms: int | None = None,
+            canary_tripwire: bool = False,
+            guardrail_block: bool = False,
+            error: bool = False,
+            provider: str | None = None,
+            model: str | None = None,
+        ) -> None:
+            await super().record_turn(
+                e2e_ms=e2e_ms,
+                llm_ttft_ms=llm_ttft_ms,
+                interrupt_flush_ms=interrupt_flush_ms,
+                canary_tripwire=canary_tripwire,
+                guardrail_block=guardrail_block,
+                error=error,
+                provider=provider,
+                model=model,
+            )
+            if error:
+                error_handled.set()
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta="All done.",
+            is_final=True,
+            usage=LLMUsage(prompt_tokens=15, completion_tokens=3),
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+        raise Trunk09Error(ErrorCode.LLM_PROVIDER_ERROR, "late stream error after final")
+
+    provider = _ScriptedLLMProvider(handler)
+    router = LLMRouter([provider])
+    metrics = InMemoryMetricsStore()
+    runner = CallSessionRunner(
+        settings=test_settings,
+        caller_store=InMemoryCallerStore(),
+        metrics_store=metrics,
+        nonce_store=InMemoryNonceStore(),
+        admission=AdmissionController(),
+        telemetry=_SignalTelemetry(),
+        fsm=MysteryStateMachine(),
+        llm_router=router,
+    )
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (None, {"type": "prompt", "voicePrompt": "Wrap up", "lang": "en", "last": True}),
+        ],
+        disconnect_gate=error_handled,
+        step_timeout=1.5,
+    )
+    await _run_bounded(runner, ws, timeout=2.0)
+
+    assert error_handled.is_set()
+    text_msgs = [m for m in ws.sent if m.get("type") == "text"]
+    play_msgs = [m for m in ws.sent if m.get("type") == "play"]
+    assert sum(1 for m in text_msgs if m.get("token") == "All done." and m.get("last") is True) == 1
+    assert not any("Static on the line" in str(m.get("token", "")) for m in text_msgs)
+    assert not any("line_static.mp3" in str(m.get("source", "")) for m in play_msgs)
+    records = metrics._records_only()
+    assert len(records) == 1
+    assert records[0].est_cost_usd > Decimal("0")
     await router.aclose()
