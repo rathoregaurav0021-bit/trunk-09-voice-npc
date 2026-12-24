@@ -535,3 +535,39 @@ def test_counter_clues_and_gravity_beats_do_not_leak_call2_or_unrevealed_props()
         payload = fsm.build_prompt_payload(end_state)
         assert payload.scene.counter_clue_hint is None
         assert payload.scene.plot_gravity_hint is None
+
+
+def test_rare_en_hinglish_stance_phrases_and_self_corrections() -> None:
+    """Wave 1 stance regex polish: rare EN/Hinglish phrases and final-clause self-corrections."""
+    fsm = MysteryStateMachine()
+    caller = hash_caller(TEST_PEPPER, "+14155550144")
+
+    defend_phrases = (
+        "Rao is trustworthy",
+        "Rao didn't kill anyone",
+        "Rao never stole anything",
+        "Rao isn't the killer",
+        "Rao is not the culprit",
+        "Rao jhooth nahi bol raha",
+        "Rao wasn't clean? No, Rao is clean",
+        "Rao has no alibi? No wait, he has an alibi",
+        "Rao wasn't clean, actually he is clean",
+        "Rao is innocent, not guilty",
+    )
+    for phrase in defend_phrases:
+        base = CallerState(caller_hash=str(caller), call_count=2, current_node=NodeId.C2_TRUST_CHECK)
+        tx = fsm.on_utterance(base, sanitize_inbound(phrase))
+        assert tx.next_state.choices_flags.get("last_defended") == "rao", f"Expected defend on {phrase!r}"
+        assert tx.next_state.choices_flags.get("last_accused") is None, f"Unexpected accuse on {phrase!r}"
+
+    accuse_phrases = (
+        "I have no trust in Rao",
+        "Rao wasn't honest",
+        "Rao is not at all honest",
+        "I don't think Rao is innocent",
+    )
+    for phrase in accuse_phrases:
+        base = CallerState(caller_hash=str(caller), call_count=2, current_node=NodeId.C2_TRUST_CHECK)
+        tx = fsm.on_utterance(base, sanitize_inbound(phrase))
+        assert tx.next_state.choices_flags.get("last_accused") == "rao", f"Expected accuse on {phrase!r}"
+        assert tx.next_state.choices_flags.get("last_defended") is None, f"Unexpected defend on {phrase!r}"

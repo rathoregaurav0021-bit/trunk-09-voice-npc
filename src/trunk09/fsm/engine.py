@@ -53,7 +53,10 @@ _SUSPECT_PATTERNS: dict[str, re.Pattern[str]] = {
 # so "not guilty" / "didn't do it" / "never did it" classify as defend.
 _NEGATED_DEFEND_RE = re.compile(
     rf"\b(?:(?:don'?t|do\s+not|never|can'?t|cannot|won'?t|wouldn'?t)\s+trust"
-    rf"|(?:not|isn'?t|is\s+not|never|hardly)\s+(?:honest|innocent|clean|trustworthy)"
+    rf"|(?:have|has|had)\s+no\s+trust(?:\s+in)?"
+    rf"|(?:not|isn'?t|is\s+not|wasn'?t|was\s+not|never|hardly)\s+(?:honest|innocent|clean|trustworthy)"
+    rf"|not\s+at\s+all\s+(?:honest|innocent|clean|trustworthy)"
+    rf"|don'?t\s+think\b.{{0,20}}\bis\s+(?:innocent|honest|clean|trustworthy)"
     rf"|(?:no|without(?:\s+an?)?|lacks?(?:\s+an?)?|doesn'?t\s+have(?:\s+an?)?"
     rf"|did(?:n'?t|\s+not)\s+have(?:\s+an?)?)\s+alibi"
     rf"|(?:bharosa|bekasoor|be-kasoor|saccha|sachha|nirdosh|begunah)\s+nahi(?:n)?"
@@ -64,10 +67,17 @@ _NEGATED_DEFEND_RE = re.compile(
 )
 _DEFEND_RE = re.compile(
     rf"\b(?:not\s+guilty|isn'?t\s+guilty|did(?:\s+not|n'?t)\s+do|never\s+did"
-    rf"|did(?:\s+not|n'?t)\s+steal|couldn'?t\s+have\s+done|wouldn'?t\s+do"
+    rf"|did(?:\s+not|n'?t)\s+steal|did(?:\s+not|n'?t)\s+kill|never\s+stole"
+    rf"|is(?:n'?t|\s+not)\s+(?:the\s+)?(?:culprit|killer|liar)"
+    rf"|couldn'?t\s+have\s+done|wouldn'?t\s+do"
     rf"|didn'?t\s+lie|did\s+not\s+lie|not\s+lying"
-    rf"|innocent|clean|alibi|trust|honest|bharosa|bekasoor|be-kasoor|saccha|sachha|nirdosh)\b"
+    rf"|innocent|clean|alibi|trust|trustworthy|honest|bharosa|bekasoor|be-kasoor|saccha|sachha|nirdosh"
+    rf"|jhoot(?:h)?\s+nahi(?:n)?)\b"
     rf"|{_DEV_LEFT}(?:निर्दोष|भरोसा|सच्चा|बेगुनाह|बेकसूर|नहीं\s+किया){_DEV_RIGHT}",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:\?|\.|;\s*|\bwait,?\s*|\bno,?\s+actually\b|\bactually,?\s*)",
     re.IGNORECASE,
 )
 _ACCUSE_RE = re.compile(
@@ -109,14 +119,23 @@ def _detect_mentioned_suspects(text: str) -> tuple[str, ...]:
     return tuple(suspect for _, suspect in matches)
 
 
-def _classify_stance(text: str) -> str | None:
-    if _NEGATED_DEFEND_RE.search(text):
+def _classify_clause(clause: str) -> str | None:
+    if _NEGATED_DEFEND_RE.search(clause):
         return "accuse"
-    if _DEFEND_RE.search(text):
+    if _DEFEND_RE.search(clause):
         return "defend"
-    if _ACCUSE_RE.search(text):
+    if _ACCUSE_RE.search(clause):
         return "accuse"
     return None
+
+
+def _classify_stance(text: str) -> str | None:
+    clauses = [part.strip() for part in _CLAUSE_SPLIT_RE.split(text) if part.strip()]
+    for clause in reversed(clauses):
+        stance = _classify_clause(clause)
+        if stance is not None:
+            return stance
+    return _classify_clause(text)
 
 
 def _select_counter_clue_hint(

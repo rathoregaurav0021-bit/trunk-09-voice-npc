@@ -64,6 +64,7 @@ _DISCLOSURE_LINE = (
 _LLM_FALLBACK_LINE = (
     "[clears throat] Static on the line... say that again for me?"
 )
+_MAX_CALL_HISTORY_MESSAGES = 12
 
 
 class ConversationRelayAdapter:
@@ -244,11 +245,18 @@ class CallSessionRunner:
                 )
         return msg, caller_hash, call_sid_hash
 
-    def _build_llm_request(self, prompt_payload: PromptPayload, user_text: str) -> LLMRequest:
+    def _build_llm_request(
+        self,
+        prompt_payload: PromptPayload,
+        user_text: str,
+        *,
+        history: tuple[LLMMessage, ...] = (),
+    ) -> LLMRequest:
         return LLMRequest(
             messages=(
                 LLMMessage(role="system", content=prompt_payload.system),
                 LLMMessage(role="system", content=prompt_payload.model_dump_json(include={"scene", "memory"})),
+                *history,
                 LLMMessage(role="user", content=user_text),
             ),
             max_tokens=self._settings.llm_max_output_tokens,
@@ -269,6 +277,7 @@ class CallSessionRunner:
         e2e_samples: list[int] = []
         last_heard_prefix: str | None = None
         dtmf_buffer = ""
+        call_history: list[LLMMessage] = []
         adapter = ConversationRelayAdapter(websocket, self._settings.public_base_url)
         next_event_task: asyncio.Task[TurnEvent] | None = None
         active_turn_task: asyncio.Task[None] | None = None
@@ -303,6 +312,9 @@ class CallSessionRunner:
                 node_value: str,
                 lang_value: str,
                 turn_idx: int,
+                *,
+                history: tuple[LLMMessage, ...] = (),
+                is_injection_flagged: bool = False,
             ) -> None:
                 nonlocal canary_tripwires, guardrail_blocks, total_cost
                 if self._llm_router is None:
@@ -314,7 +326,8 @@ class CallSessionRunner:
                 first_phrase_ms: int | None = None
                 click_sent = False
                 collected: list[str] = []
-                req = self._build_llm_request(prompt_payload, user_text)
+                emitted_parts: list[str] = []
+                req = self._build_llm_request(prompt_payload, user_text, history=history)
                 canary_tokens = self._settings.parsed_canary_tokens()
                 sanitizer = StreamingOutboundSanitizer(canary_tokens)
                 sent_any_token = False
@@ -382,6 +395,7 @@ class CallSessionRunner:
                                     )
                                 is_final_token = chunk.is_final and idx == len(pending) - 1
                                 await adapter.send_tts_chunk(phrase.safe_text, last=is_final_token)
+                                emitted_parts.append(phrase.safe_text)
                                 sent_any_token = True
                                 if is_final_token:
                                     sent_last = True
@@ -396,6 +410,7 @@ class CallSessionRunner:
                             if first_phrase_ms is None:
                                 first_phrase_ms = int((time.perf_counter() - turn_t0) * 1000.0)
                             await adapter.send_tts_chunk(tail.safe_text, last=True)
+                            emitted_parts.append(tail.safe_text)
                             sent_any_token = True
                             sent_last = True
                         elif sent_any_token:
@@ -406,6 +421,18 @@ class CallSessionRunner:
                             fallback_stripped = fallback_out.stripped_markup
                             await adapter.send_tts_chunk(fallback_out.safe_text, last=True)
                             sent_last = True
+
+                    assistant_text = "".join(emitted_parts).strip()
+                    if (
+                        assistant_text
+                        and not aborted_on_canary
+                        and not is_injection_flagged
+                        and not cancelled
+                    ):
+                        call_history.append(LLMMessage(role="user", content=user_text))
+                        call_history.append(LLMMessage(role="assistant", content=assistant_text))
+                        if len(call_history) > _MAX_CALL_HISTORY_MESSAGES:
+                            del call_history[:-_MAX_CALL_HISTORY_MESSAGES]
 
                     e2e_ms = int((time.perf_counter() - turn_t0) * 1000.0)
                     e2e_samples.append(e2e_ms)
@@ -457,7 +484,9 @@ class CallSessionRunner:
                     if not usage_recorded and (collected or cancelled):
                         est_usage = LLMUsage(
                             prompt_tokens=approx_token_count(
-                                prompt_payload.model_dump_json() + user_text
+                                prompt_payload.model_dump_json()
+                                + "".join(m.content for m in history)
+                                + user_text
                             ),
                             completion_tokens=(
                                 approx_token_count("".join(collected)) if collected else 0
@@ -581,6 +610,7 @@ class CallSessionRunner:
                         if tx.sfx_cue:
                             await adapter.play_sfx(tx.sfx_cue)
                         if tx.erase_caller:
+                            call_history.clear()
                             await self._caller_store.delete(caller_hash)
                         elif tx.should_persist:
                             await self._caller_store.upsert(state)
@@ -616,6 +646,7 @@ class CallSessionRunner:
                     last_heard_prefix = None
                     state = tx.next_state
                     if tx.erase_caller:
+                        call_history.clear()
                         await self._caller_store.delete(caller_hash)
                         if tx.direct_utterance:
                             await adapter.send_tts_chunk(tx.direct_utterance, last=True)
@@ -630,6 +661,7 @@ class CallSessionRunner:
                     pending_end_reason = (
                         (tx.ended_reason or EndedReason.NORMAL) if tx.should_end else None
                     )
+                    history_snapshot = tuple(call_history[-_MAX_CALL_HISTORY_MESSAGES:])
                     active_turn_task = asyncio.create_task(
                         _stream_turn(
                             tx.prompt_payload,
@@ -637,6 +669,8 @@ class CallSessionRunner:
                             state.current_node.value,
                             state.preferred_lang.value,
                             turns,
+                            history=history_snapshot,
+                            is_injection_flagged=inbound.is_injection_flagged,
                         )
                     )
                     adapter.set_active_stream_task(active_turn_task)
