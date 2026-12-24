@@ -20,7 +20,8 @@ from trunk09.types import (
 )
 
 # Vault code stored strictly as SHA-256 digest so raw PIN never appears in source or LLM context.
-_VAULT_DIGEST = "1eab3dfd35a341f4b06d518d53f3f4701e69fedff5c65230df8fe475ac85b50c"  # sha256("4912")
+_VAULT_DIGEST = "1eab3dfd35a341f4b06d518d53f3f4701e69fedff5c65230df8fe475ac85b50c"
+_MAX_VAULT_ATTEMPTS = 5
 
 
 def _matches_vault_code(digits: str) -> bool:
@@ -151,6 +152,24 @@ class MysteryStateMachine:
             return self._reset_transition(state, time_remaining_sec)
 
         if cleaned.endswith("#"):
+            # Gate Vault 09 unlock to Call #3 / C3_VAULT_ENTRY and cap wrong guesses per call (L-4).
+            if state.call_count < 3 and state.current_node != NodeId.C3_VAULT_ENTRY:
+                return FSMTransition(
+                    next_state=state,
+                    prompt_payload=self.build_prompt_payload(state, None, time_remaining_sec),
+                    sfx_cue=SfxCueId.LINE_STATIC,
+                    direct_utterance="That extension isn't active yet. Keep listening first.",
+                    should_persist=False,
+                )
+            attempts = int(state.choices_flags.get("vault_attempts", 0))
+            if attempts >= _MAX_VAULT_ATTEMPTS:
+                return FSMTransition(
+                    next_state=state,
+                    prompt_payload=self.build_prompt_payload(state, None, time_remaining_sec),
+                    sfx_cue=SfxCueId.LINE_STATIC,
+                    direct_utterance="The brass keypad jammed after too many tries.",
+                    should_persist=False,
+                )
             code = cleaned[:-1][-4:]
             if len(code) == 4 and _matches_vault_code(code):
                 next_node = NodeId.C3_FINAL_CHOICE
@@ -180,7 +199,10 @@ class MysteryStateMachine:
                 )
             # Wrong 4-digit code: uniform in-character rattle without leaking hints.
             updated = state.model_copy(
-                update={"tension_level": _clamp(state.tension_level + 5)}
+                update={
+                    "tension_level": _clamp(state.tension_level + 5),
+                    "choices_flags": {**state.choices_flags, "vault_attempts": attempts + 1},
+                }
             )
             return FSMTransition(
                 next_state=updated,

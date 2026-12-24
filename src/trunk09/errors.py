@@ -41,3 +41,4 @@ class Trunk09Error(Exception):
         self.http_status = http_status
         self.ws_close_code = ws_close_code
         self.retryable = retryable
+

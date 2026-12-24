@@ -92,3 +92,4 @@ class LLMProvider(Protocol):
 def approx_token_count(text: str) -> int:
     """Conservative char/4 fallback token count when a provider omits stream usage."""
     return max(1, (len(text) + 3) // 4)
+

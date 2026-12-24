@@ -76,17 +76,22 @@ def sanitize_outbound(
        any [...] bracket tags outside EL_V4_TAG_ALLOWLIST.
     3. Enforce max spoken word budget cleanly.
     """
-    lower_raw = raw_text.lower()
+    text = html.unescape(raw_text)
+    # Strip invisible format/zero-width chars before canary matching (L-3).
+    canary_probe = re.sub(
+        r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]",
+        "",
+        text,
+    ).lower()
     for token in canary_tokens:
         clean_tok = token.strip().lower()
-        if clean_tok and clean_tok in lower_raw:
+        if clean_tok and clean_tok in canary_probe:
             return OutboundResult(
                 safe_text=UNIFORM_BUG_FALLBACK,
                 stripped_markup=False,
                 canary_tripwire=True,
             )
 
-    text = html.unescape(raw_text)
     stripped = False
 
     replaced = _MD_LINK_RE.sub(r"\1", text)
@@ -124,3 +129,4 @@ def sanitize_outbound(
     text = _WHITESPACE_RE.sub(" ", text).strip()
     text = _trim_to_word_budget(text, max_words)
     return OutboundResult(safe_text=text, stripped_markup=stripped, canary_tripwire=False)
+

@@ -52,6 +52,10 @@ async def test_openai_and_compat_sse_streaming() -> None:
     chunks = [c async for c in provider.stream_chat(_sample_request())]
     assert "".join(c.delta for c in chunks) == "Rain clicks."
     assert chunks[-1].is_final
+    # H-1 regression: trailing choices: [] usage chunk MUST be captured on final chunk.
+    assert chunks[-1].usage is not None
+    assert chunks[-1].usage.prompt_tokens == 50
+    assert chunks[-1].usage.completion_tokens == 10
     await provider.aclose()
 
     compat = OpenAICompatProvider(
@@ -151,3 +155,4 @@ async def test_malformed_sse_raises_invalid_response() -> None:
 def test_model_cost_estimator() -> None:
     cost = estimate_cost_for_model("gpt-6-luna", LLMUsage(prompt_tokens=1_000_000, completion_tokens=1_000_000))
     assert cost == Decimal("0.60")
+

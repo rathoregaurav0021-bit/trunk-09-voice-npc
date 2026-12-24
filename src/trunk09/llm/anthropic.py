@@ -159,3 +159,4 @@ class AnthropicProvider:
             model=self.model,
             finish_reason="stop",
         )
+

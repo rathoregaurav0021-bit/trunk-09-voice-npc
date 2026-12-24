@@ -22,3 +22,4 @@ def test_all_8_mp3_assets_exist_and_nonempty() -> None:
         asset = sfx_dir / filename
         assert asset.exists(), f"Missing generated SFX asset: {asset}"
         assert asset.stat().st_size > 200
+

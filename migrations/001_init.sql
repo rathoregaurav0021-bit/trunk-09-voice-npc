@@ -65,3 +65,4 @@ CREATE INDEX IF NOT EXISTS idx_call_metrics_expires_at ON call_metrics (expires_
 CREATE INDEX IF NOT EXISTS idx_call_metrics_caller_created ON call_metrics (caller_hash, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_call_metrics_created_cost ON call_metrics (created_at) INCLUDE (est_cost_usd);
 CREATE INDEX IF NOT EXISTS idx_jwt_nonces_expires_at ON jwt_nonces (expires_at);
+

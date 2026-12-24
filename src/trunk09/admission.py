@@ -40,14 +40,18 @@ class AdmissionController:
         max_calls_per_hour: int = 5,
         max_calls_per_day: int = 15,
         daily_spend_cap_usd: Decimal = Decimal("1.50"),
+        lease_ttl_sec: int = 300,
+        max_tracked_callers: int = 10000,
     ) -> None:
         self._maintenance_mode = maintenance_mode
         self._max_concurrent = max_concurrent_calls
         self._max_per_hour = max_calls_per_hour
         self._max_per_day = max_calls_per_day
         self._daily_spend_cap = daily_spend_cap_usd
+        self._lease_ttl = timedelta(seconds=lease_ttl_sec)
+        self._max_tracked_callers = max_tracked_callers
         self._lock = asyncio.Lock()
-        self._active_calls: set[str] = set()
+        self._active_calls: dict[str, datetime] = {}
         self._caller_timestamps: dict[str, deque[datetime]] = defaultdict(deque)
         self._spend_day = datetime.now(UTC).date()
         self._daily_spend = Decimal("0")
@@ -57,12 +61,31 @@ class AdmissionController:
             self._spend_day = now.date()
             self._daily_spend = Decimal("0")
 
+    def _sweep_expired(self, now: datetime) -> None:
+        lease_cutoff = now - self._lease_ttl
+        expired_calls = [k for k, started in self._active_calls.items() if started < lease_cutoff]
+        for k in expired_calls:
+            self._active_calls.pop(k, None)
+        if len(self._caller_timestamps) > self._max_tracked_callers:
+            cutoff_day = now - timedelta(hours=24)
+            stale_callers = [
+                k for k, dq in self._caller_timestamps.items() if not dq or dq[-1] < cutoff_day
+            ]
+            for k in stale_callers:
+                self._caller_timestamps.pop(k, None)
+
     def _prune_caller(self, caller_key: str, now: datetime) -> deque[datetime]:
         cutoff_day = now - timedelta(hours=24)
         bucket = self._caller_timestamps[caller_key]
         while bucket and bucket[0] < cutoff_day:
             bucket.popleft()
         return bucket
+
+    async def is_spend_capped(self, *, now: datetime | None = None) -> bool:
+        ts = datetime.now(UTC) if now is None else now
+        async with self._lock:
+            self._roll_day_if_needed(ts)
+            return self._daily_spend >= self._daily_spend_cap
 
     async def check_and_reserve(
         self,
@@ -74,6 +97,7 @@ class AdmissionController:
         ts = datetime.now(UTC) if now is None else now
         async with self._lock:
             self._roll_day_if_needed(ts)
+            self._sweep_expired(ts)
             active_count = len(self._active_calls)
             if self._maintenance_mode:
                 return AdmissionDecision(False, "MAINTENANCE_ACTIVE", active_count, self._daily_spend)
@@ -95,13 +119,13 @@ class AdmissionController:
             if len(bucket) >= self._max_per_day:
                 return AdmissionDecision(False, "RATE_LIMIT_DAILY", active_count, self._daily_spend)
 
-            self._active_calls.add(call_key)
+            self._active_calls[call_key] = ts
             bucket.append(ts)
             return AdmissionDecision(True, "OK", len(self._active_calls), self._daily_spend)
 
     async def release(self, call_sid_hash: CallSidHash) -> None:
         async with self._lock:
-            self._active_calls.discard(str(call_sid_hash))
+            self._active_calls.pop(str(call_sid_hash), None)
 
     async def record_spend(self, amount_usd: Decimal, *, now: datetime | None = None) -> Decimal:
         ts = datetime.now(UTC) if now is None else now
@@ -122,3 +146,4 @@ class AdmissionController:
                 "dailySpendUsd": f"{self._daily_spend:.5f}",
                 "dailySpendCapUsd": f"{self._daily_spend_cap:.5f}",
             }
+

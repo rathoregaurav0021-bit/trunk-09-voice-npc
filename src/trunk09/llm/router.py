@@ -107,3 +107,4 @@ def build_router_from_settings(settings: AppSettings) -> LLMRouter | None:
     if not providers:
         return None
     return LLMRouter(providers, max_retries=settings.llm_max_retries)
+

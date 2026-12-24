@@ -39,3 +39,4 @@ def sample_caller_hash() -> CallerHash:
 @pytest.fixture
 def sample_call_sid_hash() -> CallSidHash:
     return hash_call_sid(TEST_PEPPER, "CA0123456789abcdef0123456789abcdef")
+

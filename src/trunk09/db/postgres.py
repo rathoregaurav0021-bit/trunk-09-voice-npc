@@ -303,6 +303,9 @@ class PostgresStore:
         expires_at: datetime,
     ) -> bool:
         if self._pool is None:
+            if self._database_url.strip():
+                log_event("nonce_claim_fail_closed", level="ERROR", error_code="DB_UNAVAILABLE")
+                return False
             return await self._fallback_nonce.claim_initial(jti, call_sid_hash, session_id, expires_at)
         try:
             async with self._pool.acquire() as conn:
@@ -320,7 +323,9 @@ class PostgresStore:
                 )
             return claimed is not None
         except (OSError, TimeoutError, asyncpg.PostgresError, ValueError):
-            return await self._fallback_nonce.claim_initial(jti, call_sid_hash, session_id, expires_at)
+            # Security invariant (M-1): fail closed on replay-guard errors when Postgres is configured.
+            log_event("nonce_claim_error_fail_closed", level="ERROR", error_code="DB_UNAVAILABLE")
+            return False
 
     async def verify_reconnect(
         self,
@@ -332,6 +337,9 @@ class PostgresStore:
         if not (1 <= reconnect_attempt <= 5):
             return False
         if self._pool is None:
+            if self._database_url.strip():
+                log_event("nonce_reconnect_fail_closed", level="ERROR", error_code="DB_UNAVAILABLE")
+                return False
             return await self._fallback_nonce.verify_reconnect(
                 jti, call_sid_hash, session_id, reconnect_attempt
             )
@@ -351,6 +359,6 @@ class PostgresStore:
                 )
             return updated is not None
         except (OSError, TimeoutError, asyncpg.PostgresError, ValueError):
-            return await self._fallback_nonce.verify_reconnect(
-                jti, call_sid_hash, session_id, reconnect_attempt
-            )
+            log_event("nonce_reconnect_error_fail_closed", level="ERROR", error_code="DB_UNAVAILABLE")
+            return False
+

@@ -223,8 +223,11 @@ def create_app(
             return _error_response(ErrorCode.INVALID_TWILIO_SIGNATURE, "Invalid Twilio signature", 403)
         raw_sid = params.get("CallSid", "")
         if raw_sid:
-            call_sid_hash = hash_call_sid(cfg.caller_hmac_pepper.get_secret_value(), raw_sid)
-            await admission.release(call_sid_hash)
+            try:
+                call_sid_hash = hash_call_sid(cfg.caller_hmac_pepper.get_secret_value(), raw_sid)
+                await admission.release(call_sid_hash)
+            except Trunk09Error as exc:
+                return _error_response(exc.code, exc.message, exc.http_status)
         return Response(
             content='<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>',
             media_type="application/xml",
@@ -293,3 +296,4 @@ def create_app(
 
 
 app = create_app()
+

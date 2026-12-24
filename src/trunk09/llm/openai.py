@@ -64,7 +64,7 @@ class OpenAIProvider:
         prompt_chars = sum(len(m.content) for m in request.messages)
         completion_chars = 0
         saw_usage: LLMUsage | None = None
-        emitted_final = False
+        saw_finish_reason: str | None = None
         timeout = httpx.Timeout(
             connect=request.ttft_timeout_ms / 1000.0,
             read=request.ttft_timeout_ms / 1000.0,
@@ -129,27 +129,15 @@ class OpenAIProvider:
                     delta_obj = choice.get("delta") or {}
                     text = delta_obj.get("content") if isinstance(delta_obj, dict) else None
                     finish_reason = _map_finish_reason(choice.get("finish_reason"))
+                    if finish_reason is not None:
+                        saw_finish_reason = finish_reason
                     if isinstance(text, str) and text:
                         completion_chars += len(text)
                         yield LLMStreamChunk(
                             delta=text,
-                            is_final=finish_reason is not None,
-                            usage=saw_usage if finish_reason is not None else None,
+                            is_final=False,
                             provider=self.provider,
                             model=self.model,
-                            finish_reason=finish_reason,  # type: ignore[arg-type]
-                        )
-                        if finish_reason is not None:
-                            emitted_final = True
-                    elif finish_reason is not None:
-                        emitted_final = True
-                        yield LLMStreamChunk(
-                            delta="",
-                            is_final=True,
-                            usage=saw_usage,
-                            provider=self.provider,
-                            model=self.model,
-                            finish_reason=finish_reason,  # type: ignore[arg-type]
                         )
         except httpx.TimeoutException as exc:
             raise Trunk09Error(
@@ -164,19 +152,19 @@ class OpenAIProvider:
                 retryable=True,
             ) from exc
 
-        if not emitted_final:
-            final_usage = saw_usage or LLMUsage(
-                prompt_tokens=approx_token_count("x" * prompt_chars),
-                completion_tokens=approx_token_count("x" * completion_chars),
-            )
-            yield LLMStreamChunk(
-                delta="",
-                is_final=True,
-                usage=final_usage,
-                provider=self.provider,
-                model=self.model,
-                finish_reason="stop",
-            )
+        # Always emit final chunk AFTER reading trailing OpenAI include_usage event.
+        final_usage = saw_usage or LLMUsage(
+            prompt_tokens=approx_token_count("x" * prompt_chars),
+            completion_tokens=approx_token_count("x" * completion_chars),
+        )
+        yield LLMStreamChunk(
+            delta="",
+            is_final=True,
+            usage=final_usage,
+            provider=self.provider,
+            model=self.model,
+            finish_reason=(saw_finish_reason or "stop"),  # type: ignore[arg-type]
+        )
 
 
 class OpenAICompatProvider(OpenAIProvider):
@@ -199,3 +187,4 @@ class OpenAICompatProvider(OpenAIProvider):
             transport=transport,
             client=client,
         )
+

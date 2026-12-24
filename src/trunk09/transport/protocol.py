@@ -35,3 +35,4 @@ class VoiceTransportAdapter(Protocol):
         reason: str,
         handoff_data: dict[str, object] | None = None,
     ) -> None: ...
+

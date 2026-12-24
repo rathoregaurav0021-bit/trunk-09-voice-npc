@@ -48,3 +48,4 @@ def generate_all(output_dir: Path = Path("static/sfx")) -> list[Path]:
 if __name__ == "__main__":
     paths = generate_all()
     print(f"Generated {len(paths)} MP3 Noir SFX assets in static/sfx/")
+

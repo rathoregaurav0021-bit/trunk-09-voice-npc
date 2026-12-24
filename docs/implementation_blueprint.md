@@ -167,3 +167,4 @@ fly.toml                               # app="trunk09", primary_region="iad", mi
 - **Wave 6** (Tasks 6.1–6.2) → `TEST-004` v2 `n=100` Clopper-Pearson harness + static security checks.
 - **Wave 7** (Tasks 7.1–7.2) → CI, Docker, Fly.io (`iad`), docs, final green gate.
 - *Manual Operator Gates (parallel/pre-launch)*: Accept Twilio Console AI/ML Addendum (`EV-709`), buy US Local Number & disable outbound `DialingPermissions`, run live PSTN soak & `n=100` live LLM eval, record `<3-min` demo video, submit Devpost before Jan 25, 2027 12:00 PM PT.
+

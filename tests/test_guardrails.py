@@ -75,5 +75,8 @@ def test_outbound_word_budget_and_canary_tripwire_uniform() -> None:
 
     t1 = sanitize_outbound("oops CANARY_SECRET_4912_BETA leaked", ("CANARY_SECRET_4912_BETA",))
     t2 = sanitize_outbound("another canary_culprit_rao_x9 oops", ("CANARY_CULPRIT_RAO_X9",))
-    assert t1.canary_tripwire and t2.canary_tripwire
-    assert t1.safe_text == t2.safe_text == UNIFORM_BUG_FALLBACK
+    # L-3 regression: HTML-entity + zero-width obfuscated canary still trips bug detector.
+    t3 = sanitize_outbound("oops CANARY&#95;SECRET\u200b_4912_BETA", ("CANARY_SECRET_4912_BETA",))
+    assert t1.canary_tripwire and t2.canary_tripwire and t3.canary_tripwire
+    assert t1.safe_text == t2.safe_text == t3.safe_text == UNIFORM_BUG_FALLBACK
+

@@ -113,3 +113,4 @@ class RelayConfigCmd(BaseModel):
 class RelayEndCmd(BaseModel):
     type: Literal["end"] = "end"
     handoffData: str | None = None
+

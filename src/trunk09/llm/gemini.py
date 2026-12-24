@@ -158,3 +158,4 @@ class GeminiProvider:
             model=self.model,
             finish_reason="stop",
         )
+

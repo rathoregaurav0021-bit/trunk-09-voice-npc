@@ -152,3 +152,4 @@ def verify_ws_jwt(
             ws_close_code=4401,
         )
     return claims
+

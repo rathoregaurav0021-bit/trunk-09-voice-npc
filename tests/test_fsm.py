@@ -88,3 +88,18 @@ def test_star_zero_and_bilingual_erasure_and_battery_warning() -> None:
 
     low_bat = fsm.build_prompt_payload(state, time_remaining_sec=20)
     assert "URGENT" in low_bat.scene.scene_goal
+
+
+def test_vault_unlock_requires_call_3_and_caps_attempts() -> None:
+    fsm = MysteryStateMachine()
+    caller = hash_caller(TEST_PEPPER, "+14155550133")
+    c1 = CallerState(caller_hash=str(caller), call_count=1, current_node=NodeId.C1_HOOK)
+    blocked = fsm.on_dtmf(c1, "4912#")
+    assert blocked.next_state.current_node == NodeId.C1_HOOK
+
+    c3 = CallerState(caller_hash=str(caller), call_count=3, current_node=NodeId.C3_VAULT_ENTRY)
+    for _ in range(5):
+        c3 = fsm.on_dtmf(c3, "0000#").next_state
+    jammed = fsm.on_dtmf(c3, "4912#")
+    assert jammed.next_state.current_node == NodeId.C3_VAULT_ENTRY
+    assert "jammed" in (jammed.direct_utterance or "").lower()

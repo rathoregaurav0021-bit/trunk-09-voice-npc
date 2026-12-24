@@ -131,3 +131,4 @@ class TelemetryCollector:
                 "activeProvider": self._active_provider,
                 "activeModel": self._active_model,
             }
+

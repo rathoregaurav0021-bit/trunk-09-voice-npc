@@ -97,3 +97,4 @@ def synthesize_cue_wav(cue_name: str, out_path: Path) -> None:
             samples.append(_clamp16((crackle * 0.45 + hum) * fade * 12000))
 
     _write_wav(out_path, samples)
+

@@ -56,3 +56,4 @@ def test_env_example_has_zero_external_speech_api_keys() -> None:
     content = Path(".env.example").read_text(encoding="utf-8")
     for forbidden in ("SARVAM_API_KEY", "DEEPGRAM_API_KEY", "ELEVENLABS_API_KEY"):
         assert forbidden not in content
+

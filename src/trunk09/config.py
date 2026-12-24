@@ -101,6 +101,8 @@ class AppSettings(BaseSettings):
                 raise ValueError("CALLER_HMAC_PEPPER must be overridden in staging/prod")
             if self.metrics_bearer_token.get_secret_value().startswith("dev-"):
                 raise ValueError("METRICS_BEARER_TOKEN must be overridden in staging/prod")
+            if len(self.metrics_bearer_token.get_secret_value()) < 32:
+                raise ValueError("METRICS_BEARER_TOKEN must be >= 32 characters in staging/prod")
             if self.twilio_auth_token.get_secret_value().startswith("dev-"):
                 raise ValueError("TWILIO_AUTH_TOKEN must be overridden in staging/prod")
         # Validate fallback chain entries eagerly
@@ -143,3 +145,4 @@ class AppSettings(BaseSettings):
 def get_settings() -> AppSettings:
     """Return cached application settings loaded from environment."""
     return AppSettings()
+

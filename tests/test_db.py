@@ -98,3 +98,10 @@ async def test_postgres_store_falls_back_gracefully_on_connect_error() -> None:
     assert loaded is not None and loaded.call_count == 1
     assert await repo.delete(caller)
     assert await repo.get(caller) is None
+    # M-1 regression: nonce replay guards MUST fail closed when configured Postgres is unreachable.
+    jti = Jti("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    call = hash_call_sid(TEST_PEPPER, "CA_FAIL_CLOSED")
+    sess = SessionId("VX_FC")
+    exp = datetime.now(UTC) + timedelta(minutes=2)
+    assert not await repo.claim_initial(jti, call, sess, exp)
+    assert not await repo.verify_reconnect(jti, call, sess, 1)

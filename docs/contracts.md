@@ -151,3 +151,4 @@ Key `AppSettings` fields (`pydantic-settings`, frozen, `env_file=".env"`, `extra
 - [x] `CRITICAL_PROMPT_BUG` canary tripwire emits `UNIFORM_BUG_FALLBACK` (identical string/behavior — zero differential oracle).
 - [x] All caller keys use `HMAC-SHA256(CALLER_HMAC_PEPPER, canonical_e164)`. Zero raw E.164/CallSid/audio/transcripts logged or stored.
 - [x] Unified All-LLM Router supports OpenAI, Google Gemini, Anthropic Claude, and any OpenAI-Compatible API with timeout/retry/fallback chain and per-model cost accounting.
+

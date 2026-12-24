@@ -27,3 +27,4 @@ def get_cue_filename(cue_id: SfxCueId | str) -> str:
 def get_cue_url(cue_id: SfxCueId | str, public_base_url: str) -> str:
     filename = get_cue_filename(cue_id)
     return f"{public_base_url.rstrip('/')}/sfx/{filename}"
+

@@ -133,3 +133,4 @@ class APIErrorBody(BaseModel):
 
 class APIErrorResponse(BaseModel):
     error: APIErrorBody
+

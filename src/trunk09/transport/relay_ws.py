@@ -21,7 +21,13 @@ from trunk09.fsm.engine import MysteryStateMachine
 from trunk09.fsm.prompts import PromptPayload
 from trunk09.guardrails.inbound import sanitize_inbound
 from trunk09.guardrails.outbound import UNIFORM_BUG_FALLBACK, sanitize_outbound
-from trunk09.llm.protocol import LLMMessage, LLMRequest, estimate_cost_for_model
+from trunk09.llm.protocol import (
+    LLMMessage,
+    LLMRequest,
+    LLMUsage,
+    approx_token_count,
+    estimate_cost_for_model,
+)
 from trunk09.llm.router import LLMRouter
 from trunk09.security import hash_call_sid, hash_caller, verify_ws_jwt
 from trunk09.sfx.cues import SILENCE_CUE_THRESHOLD_MS, get_cue_url
@@ -307,6 +313,7 @@ class CallSessionRunner:
                 cue_task = asyncio.create_task(_silence_cue())
                 used_provider = self._llm_router.primary.provider.value
                 used_model = self._llm_router.primary.model
+                usage_recorded = False
                 try:
                     async for chunk in self._llm_router.stream_with_fallback(req):
                         used_provider = chunk.provider.value
@@ -320,6 +327,7 @@ class CallSessionRunner:
                             cost = estimate_cost_for_model(used_model, chunk.usage)
                             total_cost += cost
                             await self._admission.record_spend(cost)
+                            usage_recorded = True
 
                     raw_reply = "".join(collected).strip() or _LLM_FALLBACK_LINE
                     out = sanitize_outbound(raw_reply, canary_tokens)
@@ -375,13 +383,44 @@ class CallSessionRunner:
                     await adapter.send_tts_chunk(_LLM_FALLBACK_LINE, last=True)
                 finally:
                     cue_task.cancel()
+                    # Record conservative partial-turn usage if cancelled on barge-in (L-1).
+                    if not usage_recorded and collected:
+                        est_usage = LLMUsage(
+                            prompt_tokens=approx_token_count(prompt_payload.model_dump_json() + user_text),
+                            completion_tokens=approx_token_count("".join(collected)),
+                        )
+                        est_cost = estimate_cost_for_model(used_model, est_usage)
+                        total_cost += est_cost
+                        await self._admission.record_spend(est_cost)
 
-            async for event in adapter.receive_events():
+            event_iter = adapter.receive_events()
+            while True:
                 elapsed = time.monotonic() - started_at
                 remaining = max(0, int(self._settings.max_call_duration_sec - elapsed))
                 if remaining <= 0:
                     ended_reason = EndedReason.CAP_240S
                     await adapter.play_sfx(SfxCueId.BATTERY_WARNING)
+                    await adapter.end_call(ended_reason.value)
+                    break
+
+                wait_budget = (
+                    min(remaining, self._settings.initial_silence_timeout_sec)
+                    if turns == 0
+                    else remaining
+                )
+                try:
+                    event = await asyncio.wait_for(event_iter.__anext__(), timeout=wait_budget)
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    ended_reason = (
+                        EndedReason.SILENCE_TIMEOUT if turns == 0 else EndedReason.CAP_240S
+                    )
+                    await adapter.end_call(ended_reason.value)
+                    break
+
+                if await self._admission.is_spend_capped():
+                    ended_reason = EndedReason.CIRCUIT_BREAK
                     await adapter.end_call(ended_reason.value)
                     break
 
