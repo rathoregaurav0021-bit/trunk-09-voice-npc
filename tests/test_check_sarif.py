@@ -12,6 +12,13 @@ import pytest
 from scripts import check_sarif
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ci_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent GitHub Actions runner env vars from redirecting stdout summaries in unit tests."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
 def _write_sarif(path: Path, payload: Any) -> Path:
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
