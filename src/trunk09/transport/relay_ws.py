@@ -52,6 +52,7 @@ from trunk09.types import (
     CallSidHash,
     EndedReason,
     Jti,
+    LanguageMode,
     SessionId,
     SfxCueId,
     TransportMode,
@@ -65,6 +66,12 @@ _LLM_FALLBACK_LINE = (
     "[clears throat] Static on the line... say that again for me?"
 )
 _MAX_CALL_HISTORY_MESSAGES = 12
+# Hinglish has no Twilio language code; None omits `lang` so the call default voice applies.
+_UTTERANCE_LANG: dict[LanguageMode, str | None] = {
+    LanguageMode.EN_IN: "en-IN",
+    LanguageMode.HINGLISH: None,
+    LanguageMode.HI_IN: "hi-IN",
+}
 
 
 class ConversationRelayAdapter:
@@ -319,6 +326,7 @@ class CallSessionRunner:
                     await adapter.send_tts_chunk(_LLM_FALLBACK_LINE, last=True)
                     return
 
+                turn_lang = _UTTERANCE_LANG.get(LanguageMode(lang_value))
                 turn_t0 = time.perf_counter()
                 ttft_ms: int | None = None
                 first_phrase_ms: int | None = None
@@ -392,7 +400,11 @@ class CallSessionRunner:
                                         (time.perf_counter() - turn_t0) * 1000.0
                                     )
                                 is_final_token = chunk.is_final and idx == len(pending) - 1
-                                await adapter.send_tts_chunk(phrase.safe_text, last=is_final_token)
+                                await adapter.send_tts_chunk(
+                                    phrase.safe_text,
+                                    lang_hint=turn_lang,
+                                    last=is_final_token,
+                                )
                                 emitted_parts.append(phrase.safe_text)
                                 sent_any_token = True
                                 if is_final_token:
@@ -407,7 +419,11 @@ class CallSessionRunner:
                         elif tail is not None and tail.safe_text:
                             if first_phrase_ms is None:
                                 first_phrase_ms = int((time.perf_counter() - turn_t0) * 1000.0)
-                            await adapter.send_tts_chunk(tail.safe_text, last=True)
+                            await adapter.send_tts_chunk(
+                                tail.safe_text,
+                                lang_hint=turn_lang,
+                                last=True,
+                            )
                             emitted_parts.append(tail.safe_text)
                             sent_any_token = True
                             sent_last = True

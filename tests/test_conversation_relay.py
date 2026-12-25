@@ -1794,3 +1794,101 @@ async def test_session_runner_speaks_node_specific_opening_lines(test_settings: 
     assert "kaun bol raha hai" not in call3_greeting
     assert "vault is open" not in call3_greeting.lower()
     assert "keypad" in call3_greeting.lower()
+
+
+async def test_stream_turn_tags_llm_lang_without_leaking_to_english_lines(
+    test_settings: AppSettings,
+) -> None:
+    """LLM chunks carry en-IN/hi-IN (never 'hinglish'); English DTMF and fallback stay untagged."""
+
+    async def _run_turn(
+        *,
+        trust_level: int,
+        detected_lang: str,
+        call_sid: str,
+        reply_text: str | None = "Meera here.",
+        send_star_zero: bool = False,
+        fail_llm: bool = False,
+    ) -> list[dict[str, object]]:
+        call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+        caller_hash = hash_caller(TEST_PEPPER, "+14155550199")
+        jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+        callers = InMemoryCallerStore()
+        await callers.upsert(
+            CallerState(caller_hash=str(caller_hash), trust_level=trust_level)
+        )
+
+        reply_sent = asyncio.Event()
+
+        async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+            if fail_llm:
+                raise Trunk09Error(ErrorCode.LLM_PROVIDER_ERROR, "boom")
+            assert reply_text is not None
+            yield LLMStreamChunk(
+                delta=reply_text,
+                is_final=True,
+                provider=ProviderKind.OPENAI,
+                model="gpt-4.1-mini",
+            )
+
+        def _on_send(msg: dict[str, object]) -> None:
+            if msg.get("type") == "text" and (
+                (reply_text is not None and reply_text in str(msg.get("token", "")))
+                or "Static on the line" in str(msg.get("token", ""))
+            ):
+                reply_sent.set()
+
+        router = LLMRouter([_ScriptedLLMProvider(handler)])
+        runner, _, _, _ = _make_runner(test_settings, router, callers=callers)
+        steps: list[tuple[asyncio.Event | None, dict[str, object]]] = [
+            (None, _setup_frame(call_sid, jwt_tok)),
+            (
+                None,
+                {"type": "prompt", "voicePrompt": "Namaste", "lang": detected_lang, "last": True},
+            ),
+        ]
+        if send_star_zero:
+            steps.extend(
+                [
+                    (reply_sent, {"type": "dtmf", "digit": "*"}),
+                    (None, {"type": "dtmf", "digit": "0"}),
+                ]
+            )
+        ws = _GatedWebSocket(steps, on_send=_on_send, disconnect_gate=reply_sent)
+        await _run_bounded(runner, ws)
+        await router.aclose()
+        return [m for m in ws.sent if m.get("type") == "text"]
+
+    # EN_IN -> lang="en-IN"
+    en_texts = await _run_turn(trust_level=20, detected_lang="en", call_sid="CA920")
+    en_llm = next(m for m in en_texts if "Meera here." in str(m.get("token", "")))
+    assert en_llm["lang"] == "en-IN"
+
+    # HINGLISH -> lang omitted (never literal "hinglish")
+    hinglish_texts = await _run_turn(trust_level=20, detected_lang="hi", call_sid="CA921")
+    hinglish_llm = next(m for m in hinglish_texts if "Meera here." in str(m.get("token", "")))
+    assert "lang" not in hinglish_llm
+
+    # HI_IN -> lang="hi-IN" on LLM chunk, omitted on English DTMF *0 reset
+    hi_texts = await _run_turn(
+        trust_level=60,
+        detected_lang="hi",
+        call_sid="CA922",
+        reply_text="Main sun rahi hoon.",
+        send_star_zero=True,
+    )
+    hi_llm = next(m for m in hi_texts if "Main sun rahi hoon." in str(m.get("token", "")))
+    assert hi_llm["lang"] == "hi-IN"
+    dtmf_reset = next(m for m in hi_texts if "File erased" in str(m.get("token", "")))
+    assert "lang" not in dtmf_reset
+
+    # HI_IN LLM failure -> English fallback stays untagged
+    fb_texts = await _run_turn(
+        trust_level=60,
+        detected_lang="hi",
+        call_sid="CA923",
+        reply_text=None,
+        fail_llm=True,
+    )
+    fb_msg = next(m for m in fb_texts if "Static on the line" in str(m.get("token", "")))
+    assert "lang" not in fb_msg
