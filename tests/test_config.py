@@ -37,6 +37,20 @@ def test_prod_rejects_dev_placeholder_secrets() -> None:
         AppSettings(env="prod")
 
 
+def test_dev_env_on_public_url_rejects_dev_placeholder_secrets() -> None:
+    with pytest.raises(ValidationError, match="public URL"):
+        AppSettings(env="dev", public_base_url="https://trunk09.fly.dev")
+
+
+def test_dev_env_on_localhost_allows_dev_placeholder_secrets() -> None:
+    assert AppSettings(env="dev", public_base_url="https://localhost:8080").env == "dev"
+
+
+def test_dev_env_on_ngrok_tunnel_allows_dev_placeholder_secrets() -> None:
+    url = "https://abcd-1234.ngrok-free.app"
+    assert AppSettings(env="dev", public_base_url=url).env == "dev"
+
+
 def test_fallback_chain_parsing() -> None:
     cfg = AppSettings(
         llm_fallback_chain="google_gemini:gemini-2.5-flash-lite, anthropic:claude-haiku-4-5"

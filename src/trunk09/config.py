@@ -3,11 +3,32 @@
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from trunk09.types import ProviderKind
+
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
+_TUNNEL_SUFFIXES = (
+    ".ngrok-free.app",
+    ".ngrok-free.dev",
+    ".ngrok.io",
+    ".ngrok.app",
+    ".trycloudflare.com",
+    ".loca.lt",
+)
+
+
+def _is_public_url(url: str) -> bool:
+    """True when the base URL is somewhere a stranger could actually reach."""
+    host = (urlparse(url).hostname or "").lower()
+    if not host:
+        return True
+    if host in _LOCAL_HOSTS:
+        return False
+    return not host.endswith(_TUNNEL_SUFFIXES)
 
 
 class AppSettings(BaseSettings):
@@ -94,17 +115,25 @@ class AppSettings(BaseSettings):
             raise ValueError("JWT_SECRET must be >= 32 characters")
         if len(self.caller_hmac_pepper.get_secret_value()) < 32:
             raise ValueError("CALLER_HMAC_PEPPER must be >= 32 characters")
-        if self.env in {"staging", "prod"}:
+        if self.env in {"staging", "prod"} or _is_public_url(self.public_base_url):
             if self.jwt_secret.get_secret_value().startswith("dev-"):
-                raise ValueError("JWT_SECRET must be overridden in staging/prod")
+                raise ValueError("JWT_SECRET must be overridden in staging/prod or on a public URL")
             if self.caller_hmac_pepper.get_secret_value().startswith("dev-"):
-                raise ValueError("CALLER_HMAC_PEPPER must be overridden in staging/prod")
+                raise ValueError(
+                    "CALLER_HMAC_PEPPER must be overridden in staging/prod or on a public URL"
+                )
             if self.metrics_bearer_token.get_secret_value().startswith("dev-"):
-                raise ValueError("METRICS_BEARER_TOKEN must be overridden in staging/prod")
+                raise ValueError(
+                    "METRICS_BEARER_TOKEN must be overridden in staging/prod or on a public URL"
+                )
             if len(self.metrics_bearer_token.get_secret_value()) < 32:
-                raise ValueError("METRICS_BEARER_TOKEN must be >= 32 characters in staging/prod")
+                raise ValueError(
+                    "METRICS_BEARER_TOKEN must be >= 32 characters in staging/prod or on a public URL"
+                )
             if self.twilio_auth_token.get_secret_value().startswith("dev-"):
-                raise ValueError("TWILIO_AUTH_TOKEN must be overridden in staging/prod")
+                raise ValueError(
+                    "TWILIO_AUTH_TOKEN must be overridden in staging/prod or on a public URL"
+                )
         # Validate fallback chain entries eagerly
         self.parsed_fallback_chain()
         return self
