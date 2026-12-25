@@ -1747,3 +1747,50 @@ async def test_cancelled_turn_spend_estimate_includes_history_tokens(
         ),
     )
     assert cost_with_6_turns >= cost_empty_history + min_history_cost
+
+
+async def test_session_runner_speaks_node_specific_opening_lines(test_settings: AppSettings) -> None:
+    """Runner must speak start_tx.direct_utterance instead of a fixed Call 1 greeting."""
+
+    async def _opening_text_for(seed: CallerState | None, call_sid: str) -> str:
+        call_hash = hash_call_sid(TEST_PEPPER, call_sid)
+        caller_hash = hash_caller(TEST_PEPPER, "+14155550199")
+        jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+        callers = InMemoryCallerStore()
+        if seed is not None:
+            await callers.upsert(seed.model_copy(update={"caller_hash": str(caller_hash)}))
+
+        async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+            yield LLMStreamChunk(
+                delta="Noted.",
+                is_final=True,
+                provider=ProviderKind.OPENAI,
+                model="gpt-4.1-mini",
+            )
+
+        router = LLMRouter([_ScriptedLLMProvider(handler)])
+        runner, _, _, _ = _make_runner(test_settings, router, callers=callers)
+        ws = _GatedWebSocket([(None, _setup_frame(call_sid, jwt_tok))])
+        await _run_bounded(runner, ws)
+        await router.aclose()
+        texts = [str(m["token"]) for m in ws.sent if m.get("type") == "text"]
+        assert len(texts) >= 2  # disclosure + opening line
+        return texts[1]
+
+    dummy_hash = "a" * 64
+    call1_greeting = await _opening_text_for(None, "CA901")
+    assert "kaun bol raha hai" in call1_greeting
+
+    call2_greeting = await _opening_text_for(
+        CallerState(caller_hash=dummy_hash, call_count=1, current_node=NodeId.C1_CLIFFHANGER),
+        "CA902",
+    )
+    assert "kaun bol raha hai" not in call2_greeting
+
+    call3_greeting = await _opening_text_for(
+        CallerState(caller_hash=dummy_hash, call_count=2, current_node=NodeId.C2_LOCKER_HINT),
+        "CA903",
+    )
+    assert "kaun bol raha hai" not in call3_greeting
+    assert "vault is open" not in call3_greeting.lower()
+    assert "keypad" in call3_greeting.lower()

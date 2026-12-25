@@ -26,7 +26,9 @@ _MAX_VAULT_ATTEMPTS = 5
 _MAX_SUSPECT_HEAT = 20
 _MAX_TURNS_IN_NODE = 50
 _MAX_SUMMARY_LEN = 400
+_WARM_TRUST_THRESHOLD = 40
 _SUMMARY_SEP = "; "
+_DEFAULT_OPENING_LINE = "Hello? Trunk 09... kaun bol raha hai? Wait — ye number kisne diya?"
 _SUSPECTS: tuple[str, ...] = ("rao", "bhat", "nair")
 
 # Devanagari letter/mark boundaries exclude danda (U+0964 / U+0965) so "राव।" matches cleanly.
@@ -207,9 +209,43 @@ def _compute_language_mode(
 ) -> LanguageMode:
     if detected_lang == "hi":
         return LanguageMode.HI_IN if trust_level >= 55 else LanguageMode.HINGLISH
-    if trust_level >= 40 or tension_level >= 60:
+    if trust_level >= _WARM_TRUST_THRESHOLD or tension_level >= 60:
         return LanguageMode.HINGLISH
     return LanguageMode.EN_IN
+
+
+def _opening_line(node: NodeId, state: CallerState) -> str:
+    """Meera's first spoken line, chosen from the node the call starts on."""
+    if node is NodeId.C2_RETURN_GREETING:
+        if state.trust_level >= _WARM_TRUST_THRESHOLD:
+            return "You came back. I told myself I wouldn't answer, and here I am."
+        return "You again. I told myself I wouldn't pick up."
+    if node is NodeId.C3_VAULT_ENTRY:
+        if ClueId.CLUE_TAPE_NUM in state.unlocked_clues:
+            return (
+                "Trunk 09. I'm right by Vault 09's brass keypad. "
+                "You have the tape lead — punch the four digits and hash now."
+            )
+        return (
+            "Trunk 09. I'm beside Vault 09's locked brass keypad. "
+            "Enter the four-digit extension and hash when you're ready."
+        )
+    if node is NodeId.C3_FINAL_CHOICE:
+        return (
+            "Trunk 09. Vault 09 is still open and the manifest is right here. "
+            "Do we publish the truth, seal the ledger, or hand it to HQ?"
+        )
+    if node is NodeId.C3_ENDING_TRUTH:
+        return (
+            "Trunk 09. The truth about Case File #047 is already out. "
+            "Press star zero anytime if you want to start over."
+        )
+    if node is NodeId.C3_ENDING_OTHER:
+        return (
+            "Trunk 09. Vault 09 is locked again and the file is closed. "
+            "Press star zero anytime if you want to start over."
+        )
+    return _DEFAULT_OPENING_LINE
 
 
 def _add_clue(clues: tuple[ClueId, ...], clue: ClueId | None) -> tuple[tuple[ClueId, ...], bool]:
@@ -305,6 +341,7 @@ class MysteryStateMachine:
             prompt_payload=self.build_prompt_payload(updated, None, time_remaining_sec),
             sfx_cue=node.sfx_cue,
             stt_hints=node.stt_hints,
+            direct_utterance=_opening_line(next_node, updated),
             should_persist=True,
         )
 

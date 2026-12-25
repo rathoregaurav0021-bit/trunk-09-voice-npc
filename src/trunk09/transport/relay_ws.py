@@ -301,10 +301,8 @@ class CallSessionRunner:
             if start_tx.should_persist:
                 await self._caller_store.upsert(state)
 
-            await adapter.send_tts_chunk(
-                "Hello? Trunk 09... kaun bol raha hai? Wait — ye number kisne diya?",
-                last=True,
-            )
+            if start_tx.direct_utterance:
+                await adapter.send_tts_chunk(start_tx.direct_utterance, last=True)
 
             async def _stream_turn(
                 prompt_payload: PromptPayload,

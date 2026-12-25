@@ -571,3 +571,92 @@ def test_rare_en_hinglish_stance_phrases_and_self_corrections() -> None:
         tx = fsm.on_utterance(base, sanitize_inbound(phrase))
         assert tx.next_state.choices_flags.get("last_accused") == "rao", f"Expected accuse on {phrase!r}"
         assert tx.next_state.choices_flags.get("last_defended") is None, f"Unexpected defend on {phrase!r}"
+
+
+def test_on_call_start_opening_lines_match_node_state() -> None:
+    """Opening line returned by on_call_start must match the node, trust, clues, and endings."""
+    fsm = MysteryStateMachine()
+    caller = str(hash_caller(TEST_PEPPER, "+14155550145"))
+
+    # Call 1: stranger line
+    c1 = fsm.on_call_start(CallerState(caller_hash=caller))
+    assert c1.next_state.current_node == NodeId.C1_HOOK
+    assert c1.direct_utterance is not None
+    assert "kaun bol raha hai" in c1.direct_utterance
+
+    # Call 2: low trust (< 40) vs warm trust (>= 40)
+    c2_guarded = fsm.on_call_start(
+        CallerState(caller_hash=caller, call_count=1, current_node=NodeId.C1_CLIFFHANGER, trust_level=20)
+    )
+    assert c2_guarded.next_state.current_node == NodeId.C2_RETURN_GREETING
+    assert c2_guarded.direct_utterance is not None
+    assert "kaun bol raha hai" not in c2_guarded.direct_utterance
+
+    c2_warm = fsm.on_call_start(
+        CallerState(caller_hash=caller, call_count=1, current_node=NodeId.C1_CLIFFHANGER, trust_level=40)
+    )
+    assert c2_warm.next_state.current_node == NodeId.C2_RETURN_GREETING
+    assert c2_warm.direct_utterance is not None
+    assert "kaun bol raha hai" not in c2_warm.direct_utterance
+    assert c2_warm.direct_utterance != c2_guarded.direct_utterance
+
+    # Call 3: vault is still locked at C3_VAULT_ENTRY (with and without CLUE_TAPE_NUM)
+    c3_no_tape = fsm.on_call_start(
+        CallerState(caller_hash=caller, call_count=2, current_node=NodeId.C2_LOCKER_HINT)
+    )
+    assert c3_no_tape.next_state.current_node == NodeId.C3_VAULT_ENTRY
+    assert c3_no_tape.direct_utterance is not None
+    assert "kaun bol raha hai" not in c3_no_tape.direct_utterance
+    assert "vault is open" not in c3_no_tape.direct_utterance.lower()
+    assert "keypad" in c3_no_tape.direct_utterance.lower()
+
+    c3_with_tape = fsm.on_call_start(
+        CallerState(
+            caller_hash=caller,
+            call_count=2,
+            current_node=NodeId.C2_LOCKER_HINT,
+            unlocked_clues=(ClueId.CLUE_TAPE_NUM,),
+        )
+    )
+    assert c3_with_tape.next_state.current_node == NodeId.C3_VAULT_ENTRY
+    assert c3_with_tape.direct_utterance is not None
+    assert "kaun bol raha hai" not in c3_with_tape.direct_utterance
+    assert "vault is open" not in c3_with_tape.direct_utterance.lower()
+    assert "keypad" in c3_with_tape.direct_utterance.lower()
+    assert c3_with_tape.direct_utterance != c3_no_tape.direct_utterance
+
+    # Call 3+ preserved nodes: final choice and endings must not revert to stranger line
+    c3_final = fsm.on_call_start(
+        CallerState(caller_hash=caller, call_count=3, current_node=NodeId.C3_FINAL_CHOICE)
+    )
+    assert c3_final.next_state.current_node == NodeId.C3_FINAL_CHOICE
+    assert c3_final.direct_utterance is not None
+    assert "kaun bol raha hai" not in c3_final.direct_utterance
+    assert "open" in c3_final.direct_utterance.lower()
+
+    c3_truth = fsm.on_call_start(
+        CallerState(
+            caller_hash=caller,
+            call_count=3,
+            current_node=NodeId.C3_ENDING_TRUTH,
+            ending_reached=EndingId.TRUTH,
+        )
+    )
+    assert c3_truth.next_state.current_node == NodeId.C3_ENDING_TRUTH
+    assert c3_truth.direct_utterance is not None
+    assert "kaun bol raha hai" not in c3_truth.direct_utterance
+    assert "truth" in c3_truth.direct_utterance.lower()
+
+    c3_other = fsm.on_call_start(
+        CallerState(
+            caller_hash=caller,
+            call_count=3,
+            current_node=NodeId.C3_ENDING_OTHER,
+            ending_reached=EndingId.COVERUP,
+        )
+    )
+    assert c3_other.next_state.current_node == NodeId.C3_ENDING_OTHER
+    assert c3_other.direct_utterance is not None
+    assert "kaun bol raha hai" not in c3_other.direct_utterance
+    assert "closed" in c3_other.direct_utterance.lower()
+    assert c3_other.direct_utterance != c3_truth.direct_utterance
