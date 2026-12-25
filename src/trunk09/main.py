@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from trunk09 import __version__
 from trunk09.admission import AdmissionController
-from trunk09.config import AppSettings, get_settings
+from trunk09.config import AppSettings, get_settings, is_public_url
 from trunk09.db import (
     InMemoryCallerStore,
     InMemoryMetricsStore,
@@ -253,7 +253,11 @@ def create_app(
             await websocket.close(code=1013)
             return
         sig = websocket.headers.get("x-twilio-signature")
-        must_verify_sig = cfg.env in {"staging", "prod"} or sig is not None
+        must_verify_sig = (
+            cfg.env in {"staging", "prod"}
+            or is_public_url(cfg.public_base_url)
+            or sig is not None
+        )
         if must_verify_sig:
             query_params = dict(websocket.query_params)
             if not verify_twilio_ws_signature(

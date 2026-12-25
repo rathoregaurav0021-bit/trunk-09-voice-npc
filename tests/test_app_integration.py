@@ -2,8 +2,16 @@
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
-from tests.conftest import TEST_METRICS_TOKEN, TEST_PUBLIC_URL, TEST_TWILIO_TOKEN
+from starlette.websockets import WebSocketDisconnect
+from tests.conftest import (
+    TEST_JWT_SECRET,
+    TEST_METRICS_TOKEN,
+    TEST_PEPPER,
+    TEST_PUBLIC_URL,
+    TEST_TWILIO_TOKEN,
+)
 from twilio.request_validator import RequestValidator
 
 from trunk09.config import AppSettings
@@ -72,3 +80,18 @@ def test_maintenance_mode_returns_static_twiml_and_blocks_ws(test_settings: AppS
     assert res.status_code == 200
     assert "maintenance" in res.text.lower()
     assert "<ConversationRelay" not in res.text
+
+
+def test_ws_relay_rejects_missing_signature_header_on_public_url() -> None:
+    cfg = AppSettings(
+        env="dev",
+        public_base_url="https://trunk09.fly.dev",
+        twilio_auth_token=TEST_TWILIO_TOKEN,
+        jwt_secret=TEST_JWT_SECRET,
+        caller_hmac_pepper=TEST_PEPPER,
+        metrics_bearer_token=TEST_METRICS_TOKEN,
+    )
+    client = TestClient(create_app(settings=cfg))
+    with pytest.raises(WebSocketDisconnect) as exc, client.websocket_connect("/ws/relay") as ws:
+        ws.receive_text()
+    assert exc.value.code == 4403

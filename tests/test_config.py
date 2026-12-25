@@ -51,6 +51,32 @@ def test_dev_env_on_ngrok_tunnel_allows_dev_placeholder_secrets() -> None:
     assert AppSettings(env="dev", public_base_url=url).env == "dev"
 
 
+@pytest.mark.parametrize(
+    ("field", "placeholder"),
+    [
+        ("jwt_secret", "replace-with-random-32-plus-char-jwt-secret"),
+        ("caller_hmac_pepper", "replace-with-random-32-plus-char-hmac-pepper"),
+        ("metrics_bearer_token", "replace-with-random-32-plus-char-metrics-token"),
+        ("twilio_auth_token", "replace-with-twilio-auth-token"),
+    ],
+)
+def test_public_url_rejects_env_example_placeholder_secrets(
+    field: str,
+    placeholder: str,
+) -> None:
+    kwargs: dict[str, object] = {
+        "env": "dev",
+        "public_base_url": "https://trunk09.fly.dev",
+        "jwt_secret": "test-jwt-secret-with-plenty-of-entropy-123456",
+        "caller_hmac_pepper": "test-hmac-pepper-with-plenty-of-entropy-123456",
+        "metrics_bearer_token": "test-metrics-bearer-token-0123456789",
+        "twilio_auth_token": "test-twilio-auth-token-0123456789abcdef",
+    }
+    kwargs[field] = placeholder
+    with pytest.raises(ValidationError, match="public URL"):
+        AppSettings(**kwargs)
+
+
 def test_fallback_chain_parsing() -> None:
     cfg = AppSettings(
         llm_fallback_chain="google_gemini:gemini-2.5-flash-lite, anthropic:claude-haiku-4-5"
