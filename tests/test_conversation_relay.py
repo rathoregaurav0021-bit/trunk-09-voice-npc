@@ -1892,3 +1892,149 @@ async def test_stream_turn_tags_llm_lang_without_leaking_to_english_lines(
     )
     fb_msg = next(m for m in fb_texts if "Static on the line" in str(m.get("token", "")))
     assert "lang" not in fb_msg
+
+
+async def test_telemetry_records_first_phrase_fsm_node_and_ending_once(
+    test_settings: AppSettings,
+) -> None:
+    callers = InMemoryCallerStore()
+    metrics = InMemoryMetricsStore()
+    nonces = InMemoryNonceStore()
+    telemetry = TelemetryCollector()
+    caller_hash = hash_caller(TEST_PEPPER, "+14155550199")
+    await callers.upsert(
+        CallerState(
+            caller_hash=str(caller_hash),
+            call_count=3,
+            current_node=NodeId.C3_FINAL_CHOICE,
+        )
+    )
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta="The presses roll tonight.",
+            is_final=True,
+            usage=LLMUsage(prompt_tokens=20, completion_tokens=5),
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    router = LLMRouter([_ScriptedLLMProvider(handler)])
+    runner = CallSessionRunner(
+        settings=test_settings,
+        caller_store=callers,
+        metrics_store=metrics,
+        nonce_store=nonces,
+        admission=AdmissionController(),
+        telemetry=telemetry,
+        fsm=MysteryStateMachine(),
+        llm_router=router,
+    )
+
+    # First call transitions C3_FINAL_CHOICE -> C3_ENDING_TRUTH and records ENDING_TRUTH once.
+    call_hash_1 = hash_call_sid(TEST_PEPPER, "CA940")
+    jwt_1, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash_1, ttl_sec=60)
+    ws1 = _GatedWebSocket(
+        [
+            (None, _setup_frame("CA940", jwt_1)),
+            (
+                None,
+                {
+                    "type": "prompt",
+                    "voicePrompt": "Publish the truth in the newspaper.",
+                    "lang": "en",
+                    "last": True,
+                },
+            ),
+        ],
+        disconnect_gate=asyncio.Event(),
+    )
+    await _run_bounded(runner, ws1)
+
+    snap1 = await telemetry.snapshot()
+    assert isinstance(snap1["p50FirstPhraseMs"], int) and snap1["p50FirstPhraseMs"] >= 0
+    assert isinstance(snap1["p95FirstPhraseMs"], int) and snap1["p95FirstPhraseMs"] >= 0
+    assert snap1["activeNodeCounts"] == {}
+    assert snap1["fsmNodeCounts"] == {"C3_ENDING_TRUTH": 1}
+    assert snap1["endingCounts"] == {"ENDING_TRUTH": 1}
+
+    # Returning call for the same caller who already reached ENDING_TRUTH must not double-count.
+    reply_sent = asyncio.Event()
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and "The presses roll tonight." in str(msg.get("token", "")):
+            reply_sent.set()
+
+    call_hash_2 = hash_call_sid(TEST_PEPPER, "CA941")
+    jwt_2, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash_2, ttl_sec=60)
+    ws2 = _GatedWebSocket(
+        [
+            (None, _setup_frame("CA941", jwt_2, session_id="VX_2")),
+            (None, {"type": "prompt", "voicePrompt": "Hello again", "lang": "en", "last": True}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=reply_sent,
+    )
+    await _run_bounded(runner, ws2)
+
+    snap2 = await telemetry.snapshot()
+    assert snap2["activeNodeCounts"] == {}
+    assert snap2["endingCounts"] == {"ENDING_TRUTH": 1}
+    await router.aclose()
+
+
+async def test_active_node_count_tracks_live_call_and_clears_on_reset(
+    test_settings: AppSettings,
+) -> None:
+    telemetry = TelemetryCollector()
+    turn_started = asyncio.Event()
+    never_set = asyncio.Event()
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        turn_started.set()
+        await never_set.wait()
+        yield LLMStreamChunk(
+            delta="unreachable",
+            is_final=True,
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    router = LLMRouter([_ScriptedLLMProvider(handler)])
+    runner = CallSessionRunner(
+        settings=test_settings,
+        caller_store=InMemoryCallerStore(),
+        metrics_store=InMemoryMetricsStore(),
+        nonce_store=InMemoryNonceStore(),
+        admission=AdmissionController(),
+        telemetry=telemetry,
+        fsm=MysteryStateMachine(),
+        llm_router=router,
+    )
+
+    call_hash = hash_call_sid(TEST_PEPPER, "CA942")
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+    live_active: dict[str, int] = {}
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame("CA942", jwt_tok)),
+            (None, {"type": "prompt", "voicePrompt": "Who is this?", "lang": "en", "last": True}),
+            (turn_started, {"type": "dtmf", "digit": "*"}),
+            (None, {"type": "dtmf", "digit": "0"}),
+        ]
+    )
+
+    async def _capture_and_run() -> None:
+        task = asyncio.create_task(runner.run(ws))  # type: ignore[arg-type]
+        await asyncio.wait_for(turn_started.wait(), timeout=2.0)
+        snap = await telemetry.snapshot()
+        live_active.update(snap["activeNodeCounts"])  # type: ignore[arg-type]
+        await asyncio.wait_for(task, timeout=2.0)
+
+    await _capture_and_run()
+    assert sum(live_active.values()) == 1
+    after = await telemetry.snapshot()
+    assert after["activeNodeCounts"] == {}
+    assert after["fsmNodeCounts"] == {}
+    await router.aclose()

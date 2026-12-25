@@ -136,7 +136,39 @@ async def test_router_retries_and_fails_over_before_first_delta() -> None:
     chunks = [c async for c in router.stream_with_fallback(_sample_request())]
     assert calls["primary"] == 2  # initial + 1 retry
     assert calls["fallback"] == 1
+    assert router.failover_total == 1
     assert "".join(c.delta for c in chunks) == "Fallback ok"
+    await router.aclose()
+
+
+async def test_router_does_not_count_mid_stream_failure_as_failover() -> None:
+    fallback_called = False
+
+    def primary_handler(_: httpx.Request) -> httpx.Response:
+        body = (
+            b'data: {"choices":[{"delta":{"content":"Hi "},"finish_reason":null}]}\n\n'
+            b"data: {bad-json\n\n"
+        )
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    def fallback_handler(_: httpx.Request) -> httpx.Response:
+        nonlocal fallback_called
+        fallback_called = True
+        return _sse_response(
+            [json.dumps({"candidates": [{"content": {"parts": [{"text": "Should not run"}]}}]})]
+        )
+
+    router = LLMRouter(
+        [
+            OpenAIProvider(api_key="k1", model="gpt-4.1-mini", transport=httpx.MockTransport(primary_handler)),
+            GeminiProvider(api_key="k2", model="gemini-2.5-flash-lite", transport=httpx.MockTransport(fallback_handler)),
+        ],
+        max_retries=1,
+    )
+    with pytest.raises(Trunk09Error):
+        _ = [c async for c in router.stream_with_fallback(_sample_request())]
+    assert not fallback_called
+    assert router.failover_total == 0
     await router.aclose()
 
 

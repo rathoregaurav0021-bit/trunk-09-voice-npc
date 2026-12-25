@@ -289,6 +289,14 @@ class CallSessionRunner:
         next_event_task: asyncio.Task[TurnEvent] | None = None
         active_turn_task: asyncio.Task[None] | None = None
         pending_end_reason: EndedReason | None = None
+        active_node: str | None = None
+
+        async def _move_active_node(new_node: str | None) -> None:
+            nonlocal active_node
+            if new_node == active_node:
+                return
+            await self._telemetry.set_active_node(active_node, new_node)
+            active_node = new_node
 
         try:
             _, caller_hash, call_sid_hash = await self._authenticate_setup(websocket)
@@ -301,6 +309,7 @@ class CallSessionRunner:
             state = existing or CallerState(caller_hash=str(caller_hash))
             start_tx = self._fsm.on_call_start(state, self._settings.max_call_duration_sec)
             state = start_tx.next_state
+            await _move_active_node(state.current_node.value)
             if start_tx.sfx_cue:
                 await adapter.play_sfx(start_tx.sfx_cue)
             if start_tx.stt_hints:
@@ -320,6 +329,7 @@ class CallSessionRunner:
                 *,
                 history: tuple[LLMMessage, ...] = (),
                 is_injection_flagged: bool = False,
+                ending_reached: str | None = None,
             ) -> None:
                 nonlocal canary_tripwires, guardrail_blocks, total_cost
                 if self._llm_router is None:
@@ -453,6 +463,9 @@ class CallSessionRunner:
                     await self._telemetry.record_turn(
                         e2e_ms=e2e_ms,
                         llm_ttft_ms=ttft_ms,
+                        first_phrase_ms=first_phrase_ms,
+                        fsm_node=node_value,
+                        ending_reached=ending_reached,
                         canary_tripwire=aborted_on_canary,
                         guardrail_block=sanitizer.stripped_markup or fallback_stripped,
                         provider=used_provider,
@@ -626,8 +639,10 @@ class CallSessionRunner:
                         if tx.erase_caller:
                             call_history.clear()
                             await self._caller_store.delete(caller_hash)
-                        elif tx.should_persist:
-                            await self._caller_store.upsert(state)
+                        else:
+                            await _move_active_node(state.current_node.value)
+                            if tx.should_persist:
+                                await self._caller_store.upsert(state)
                         if tx.direct_utterance:
                             await adapter.send_tts_chunk(tx.direct_utterance, last=True)
                         if tx.should_end:
@@ -650,6 +665,7 @@ class CallSessionRunner:
                     turns += 1
                     if inbound.is_injection_flagged:
                         guardrail_blocks += 1
+                    prev_ending = state.ending_reached
                     tx = self._fsm.on_utterance(
                         state,
                         inbound,
@@ -667,6 +683,12 @@ class CallSessionRunner:
                         ended_reason = EndedReason.RESET
                         await adapter.end_call(ended_reason.value)
                         break
+                    await _move_active_node(state.current_node.value)
+                    newly_reached_ending = (
+                        state.ending_reached.value
+                        if prev_ending is None and state.ending_reached is not None
+                        else None
+                    )
                     if tx.sfx_cue:
                         await adapter.play_sfx(tx.sfx_cue)
                     if tx.should_persist:
@@ -685,6 +707,7 @@ class CallSessionRunner:
                             turns,
                             history=history_snapshot,
                             is_injection_flagged=inbound.is_injection_flagged,
+                            ending_reached=newly_reached_ending,
                         )
                     )
                     adapter.set_active_stream_task(active_turn_task)
@@ -713,6 +736,7 @@ class CallSessionRunner:
                     Exception,
                 ):
                     await next_event_task
+            await _move_active_node(None)
             await adapter.clear_playback()
             if call_sid_hash is not None:
                 duration_sec = min(600, max(0, int(time.monotonic() - started_at)))

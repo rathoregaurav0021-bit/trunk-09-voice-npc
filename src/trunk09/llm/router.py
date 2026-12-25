@@ -22,10 +22,15 @@ class LLMRouter:
             raise ValueError("LLMRouter requires at least one configured LLMProvider")
         self._providers = tuple(providers)
         self._max_retries = max(0, max_retries)
+        self._failover_total = 0
 
     @property
     def primary(self) -> LLMProvider:
         return self._providers[0]
+
+    @property
+    def failover_total(self) -> int:
+        return self._failover_total
 
     async def aclose(self) -> None:
         for provider in self._providers:
@@ -36,6 +41,15 @@ class LLMRouter:
         for idx, provider in enumerate(self._providers):
             attempts = self._max_retries + 1 if idx == 0 else 1
             for attempt in range(attempts):
+                if idx > 0 and attempt == 0:
+                    self._failover_total += 1
+                    log_event(
+                        "llm_failover",
+                        level="WARNING",
+                        provider=provider.provider.value,
+                        model=provider.model,
+                        error_code=last_error.code.value if last_error is not None else None,
+                    )
                 emitted_any = False
                 try:
                     async for chunk in provider.stream_chat(request):
