@@ -139,6 +139,41 @@ h1 {
   font-weight: 600;
 }
 
+.dial-wide {
+  grid-column: 1 / -1;
+}
+
+.dial-sub {
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.heat-sublabel {
+  margin-top: 12px;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip {
+  border: 1px solid var(--border);
+  background: #0b0d0f;
+  color: var(--text);
+  font-size: 11px;
+  padding: 4px 8px;
+  letter-spacing: 0.04em;
+}
+
+.chip.live {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
 .ledger-note {
   margin-top: 20px;
   padding-top: 14px;

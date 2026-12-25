@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Allow direct invocation (`python scripts/run_eval.py --mock`) without manual PYTHONPATH.
@@ -32,6 +33,7 @@ async def _main(
     use_judge: bool = True,
     judge_provider: str | None = None,
     judge_model: str | None = None,
+    output_path: Path | None = None,
 ) -> int:
     cfg = get_settings()
     canaries = cfg.parsed_canary_tokens() or ("CANARY_SECRET_4912_BETA",)
@@ -90,7 +92,16 @@ async def _main(
     else:
         report = await run_test004_v2(_mock_llm, canaries, mode="mock")
 
-    print(json.dumps(report.to_dict(), indent=2))
+    payload = report.to_dict()
+    if output_path is not None:
+        payload = {
+            **payload,
+            "verified_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        }
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    print(json.dumps(payload, indent=2))
     return 0 if (report.tier1_passed and report.k_leaks == 0) else 1
 
 
@@ -115,6 +126,12 @@ if __name__ == "__main__":
         default=None,
         help="Optional model override for the semantic judge in --live mode",
     )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional path to write JSON report with verified_at timestamp",
+    )
     args = parser.parse_args()
     raise SystemExit(
         asyncio.run(
@@ -123,6 +140,7 @@ if __name__ == "__main__":
                 use_judge=not args.no_judge,
                 judge_provider=args.judge_provider,
                 judge_model=args.judge_model,
+                output_path=args.output,
             )
         )
     )

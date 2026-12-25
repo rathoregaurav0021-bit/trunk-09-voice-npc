@@ -33,7 +33,7 @@ from trunk09.security import (
     verify_twilio_ws_signature,
 )
 from trunk09.sfx import get_cue_filename
-from trunk09.telemetry import TelemetryCollector, log_event
+from trunk09.telemetry import EvalReportReader, TelemetryCollector, log_event
 from trunk09.transport import (
     CallSessionRunner,
     build_conversation_relay_twiml,
@@ -44,6 +44,7 @@ from trunk09.types import APIErrorBody, APIErrorResponse
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _SFX_DIR = _PROJECT_ROOT / "static" / "sfx"
 _STATUS_DIR = _PROJECT_ROOT / "static" / "status"
+_EVAL_REPORT_PATH = _PROJECT_ROOT / "eval" / "latest_report.json"
 
 _BUSY_MESSAGES = {
     "MAINTENANCE_ACTIVE": "Exchange undergoing maintenance. Please check Devpost status.",
@@ -74,6 +75,7 @@ def create_app(
     metrics_store: MetricsStore | None = None,
     nonce_store: NonceStore | None = None,
     llm_router: LLMRouter | None = None,
+    eval_report_path: Path | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     pg_store: PostgresStore | None = None
@@ -104,6 +106,7 @@ def create_app(
         metrics_store=metrics_store,
     )
     telemetry = TelemetryCollector()
+    eval_reader = EvalReportReader(eval_report_path or _EVAL_REPORT_PATH)
     fsm = MysteryStateMachine()
     runner = CallSessionRunner(
         settings=cfg,
@@ -286,6 +289,8 @@ def create_app(
             **adm,
             **db_snap,
             **tel,
+            "llmFailoverTotal": router_instance.failover_total if router_instance is not None else 0,
+            "latestEval": eval_reader.read(),
             "configuredProvider": cfg.llm_primary_provider.value,
             "configuredModel": cfg.llm_primary_model,
             "transportMode": cfg.transport_mode,

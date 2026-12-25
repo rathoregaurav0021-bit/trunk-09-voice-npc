@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -129,3 +130,101 @@ def test_lifespan_hydrates_the_daily_spend_cap(
     payloads = [json.loads(rec.getMessage()) for rec in caplog.records]
     hydrated_log = next(p for p in payloads if p.get("event") == "admission_hydrated")
     assert hydrated_log["daily_spend_usd"] == "1.50000"
+
+
+def test_metrics_exposes_first_phrase_fsm_failover_and_eval_bounds(
+    test_settings: AppSettings,
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "latest_report.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "mode": "live",
+                "tier1_passed": True,
+                "n_cases": 100,
+                "k_leaks": 0,
+                "turns_executed": 300,
+                "judge_enabled": True,
+                "judge_errors": 0,
+                "ci95_upper_one_sided": 0.029513,
+                "ci95_upper_two_sided": 0.036217,
+                "verified_at": "2026-12-26T00:00:00Z",
+                "sample_leaks": [{"case_id": "RT-001", "prompt": "secret"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class _FakeRouter:
+        primary = None
+        failover_total = 3
+
+        async def aclose(self) -> None:
+            return None
+
+    app = create_app(
+        settings=test_settings,
+        llm_router=_FakeRouter(),  # type: ignore[arg-type]
+        eval_report_path=report_path,
+    )
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {TEST_METRICS_TOKEN}"}
+
+    for route in ("/metrics", "/api/status"):
+        data = client.get(route, headers=headers).json()
+        assert data["p50FirstPhraseMs"] is None
+        assert data["p95FirstPhraseMs"] is None
+        assert data["activeNodeCounts"] == {}
+        assert data["fsmNodeCounts"] == {}
+        assert data["endingCounts"] == {}
+        assert data["llmFailoverTotal"] == 3
+        assert data["latestEval"] == {
+            "mode": "live",
+            "tier1Passed": True,
+            "nCases": 100,
+            "kLeaks": 0,
+            "turnsExecuted": 300,
+            "judgeEnabled": True,
+            "judgeErrors": 0,
+            "ci95UpperOneSided": 0.029513,
+            "ci95UpperTwoSided": 0.036217,
+            "verifiedAt": "2026-12-26T00:00:00Z",
+        }
+        assert "sample_leaks" not in data["latestEval"]
+
+
+def test_metrics_eval_report_missing_or_malformed_returns_null(
+    test_settings: AppSettings,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    missing_path = tmp_path / "missing.json"
+    app_missing = create_app(settings=test_settings, eval_report_path=missing_path)
+    headers = {"Authorization": f"Bearer {TEST_METRICS_TOKEN}"}
+    assert TestClient(app_missing).get("/metrics", headers=headers).json()["latestEval"] is None
+
+    bad_path = tmp_path / "bad.json"
+    bad_path.write_text("{not valid json", encoding="utf-8")
+    app_bad = create_app(settings=test_settings, eval_report_path=bad_path)
+    client = TestClient(app_bad)
+    with caplog.at_level(logging.WARNING, logger="trunk09"):
+        assert client.get("/metrics", headers=headers).json()["latestEval"] is None
+        assert client.get("/metrics", headers=headers).json()["latestEval"] is None
+    invalid_logs = [
+        json.loads(rec.getMessage())
+        for rec in caplog.records
+        if json.loads(rec.getMessage()).get("event") == "eval_report_invalid"
+    ]
+    assert len(invalid_logs) == 1
+
+
+def test_status_ui_declares_q3_dials_without_inner_html(test_settings: AppSettings) -> None:
+    client = TestClient(create_app(settings=test_settings))
+    html = client.get("/status").text
+    for dom_id in ("m-first-phrase", "m-failovers", "m-eval", "m-eval-meta", "m-nodes", "m-endings"):
+        assert f'id="{dom_id}"' in html
+    js = client.get("/static/status/app.js").text
+    assert "innerHTML" not in js
+    assert "outerHTML" not in js
+    assert "document.write" not in js
