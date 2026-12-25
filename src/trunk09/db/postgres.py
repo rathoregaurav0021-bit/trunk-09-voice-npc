@@ -249,19 +249,39 @@ class PostgresStore:
         except (OSError, TimeoutError, asyncpg.PostgresError):
             log_event("db_metric_fallback", error_code="DB_UNAVAILABLE")
 
-    async def count_caller_calls_since(self, caller_hash: CallerHash, since: datetime) -> int:
+    async def count_caller_calls_since(
+        self,
+        caller_hash: CallerHash,
+        since: datetime,
+        *,
+        before: datetime | None = None,
+    ) -> int:
         if self._pool is None:
-            return await self._fallback_metrics.count_caller_calls_since(caller_hash, since)
+            return await self._fallback_metrics.count_caller_calls_since(
+                caller_hash, since, before=before
+            )
         try:
             async with self._pool.acquire() as conn:
-                count = await conn.fetchval(
-                    "SELECT COUNT(*) FROM call_metrics WHERE caller_hash = $1 AND created_at >= $2",
-                    str(caller_hash),
-                    since,
-                )
+                if before is None:
+                    count = await conn.fetchval(
+                        "SELECT COUNT(*) FROM call_metrics WHERE caller_hash = $1 AND created_at >= $2",
+                        str(caller_hash),
+                        since,
+                    )
+                else:
+                    count = await conn.fetchval(
+                        "SELECT COUNT(*) FROM call_metrics "
+                        "WHERE caller_hash = $1 AND created_at >= $2 AND created_at < $3",
+                        str(caller_hash),
+                        since,
+                        before,
+                    )
             return int(count or 0)
         except (OSError, TimeoutError, asyncpg.PostgresError):
-            return await self._fallback_metrics.count_caller_calls_since(caller_hash, since)
+            log_event("db_count_calls_fallback", level="WARNING", error_code="DB_UNAVAILABLE")
+            return await self._fallback_metrics.count_caller_calls_since(
+                caller_hash, since, before=before
+            )
 
     async def sum_cost_since(self, since: datetime) -> Decimal:
         if self._pool is None:
@@ -274,6 +294,7 @@ class PostgresStore:
                 )
             return Decimal(str(total or "0"))
         except (OSError, TimeoutError, asyncpg.PostgresError):
+            log_event("db_sum_cost_fallback", level="WARNING", error_code="DB_UNAVAILABLE")
             return await self._fallback_metrics.sum_cost_since(since)
 
     async def summary_snapshot(self) -> dict[str, object]:

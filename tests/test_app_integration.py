@@ -1,6 +1,9 @@
 """Integration tests for FastAPI app routes, zero-PII logging, /metrics auth, and Noir /status UI."""
 
 import json
+import logging
+from datetime import datetime
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -95,3 +98,34 @@ def test_ws_relay_rejects_missing_signature_header_on_public_url() -> None:
     with pytest.raises(WebSocketDisconnect) as exc, client.websocket_connect("/ws/relay") as ws:
         ws.receive_text()
     assert exc.value.code == 4403
+
+
+def test_lifespan_hydrates_the_daily_spend_cap(
+    test_settings: AppSettings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _Store:
+        async def sum_cost_since(self, since: datetime) -> Decimal:
+            return Decimal("1.50")
+
+        async def count_caller_calls_since(
+            self,
+            caller_hash: str,
+            since: datetime,
+            *,
+            before: datetime | None = None,
+        ) -> int:
+            return 0
+
+        async def summary_snapshot(self) -> dict[str, object]:
+            return {}
+
+    app = create_app(settings=test_settings, metrics_store=_Store())  # type: ignore[arg-type]
+    with caplog.at_level(logging.INFO, logger="trunk09"), TestClient(app) as client:
+        snapshot = client.get(
+            "/metrics", headers={"Authorization": f"Bearer {TEST_METRICS_TOKEN}"}
+        ).json()
+    assert snapshot["dailySpendUsd"] == "1.50000"
+    payloads = [json.loads(rec.getMessage()) for rec in caplog.records]
+    hydrated_log = next(p for p in payloads if p.get("event") == "admission_hydrated")
+    assert hydrated_log["daily_spend_usd"] == "1.50000"

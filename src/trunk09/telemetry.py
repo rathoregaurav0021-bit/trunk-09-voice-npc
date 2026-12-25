@@ -32,6 +32,7 @@ ALLOWED_LOG_FIELDS: frozenset[str] = frozenset(
         "prompt_tokens",
         "completion_tokens",
         "est_cost_usd",
+        "daily_spend_usd",
         "fsm_node",
         "language_mode",
         "canary_tripwire",

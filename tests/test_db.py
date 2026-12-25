@@ -145,3 +145,55 @@ async def test_postgres_purge_expired_uses_static_batched_queries() -> None:
     for query in executed_queries:
         assert "WHERE ctid IN" in query
         assert "LIMIT 1000" in query
+
+
+async def test_metrics_store_count_respects_before_bound_and_logs_db_errors() -> None:
+    store = InMemoryMetricsStore()
+    caller = hash_caller(TEST_PEPPER, "+14155550116")
+    base = datetime.now(UTC)
+    before_boot = base - timedelta(minutes=20)
+    after_boot = base + timedelta(minutes=1)
+
+    for idx, ts in enumerate((before_boot, after_boot)):
+        store._records.append(
+            (
+                CallMetricRecord(
+                    call_sid_hash=str(hash_call_sid(TEST_PEPPER, f"CA_B{idx}")),
+                    caller_hash=str(caller),
+                    duration_sec=60,
+                    turns=2,
+                    est_cost_usd=Decimal("0.01"),
+                    ended_reason=EndedReason.NORMAL,
+                ),
+                ts,
+            )
+        )
+
+    since = base - timedelta(hours=1)
+    assert await store.count_caller_calls_since(caller, since) == 2
+    assert await store.count_caller_calls_since(caller, since, before=base) == 1
+    assert await store.count_caller_calls_since(caller, since, before=before_boot) == 0
+
+    class _BoomConn:
+        async def fetchval(self, *_: object) -> object:
+            raise OSError("boom")
+
+    class _BoomAcquire:
+        async def __aenter__(self) -> _BoomConn:
+            return _BoomConn()
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    class _BoomPool:
+        def acquire(self) -> _BoomAcquire:
+            return _BoomAcquire()
+
+    repo = PostgresStore("postgresql://invalid:invalid@127.0.0.1:5432/none")
+    repo._pool = _BoomPool()  # type: ignore[assignment]
+    with patch("trunk09.db.postgres.log_event") as mock_log:
+        assert await repo.count_caller_calls_since(caller, since, before=base) == 0
+        assert await repo.sum_cost_since(since) == Decimal("0")
+    events = [call.args[0] for call in mock_log.call_args_list]
+    assert "db_count_calls_fallback" in events
+    assert "db_sum_cost_fallback" in events

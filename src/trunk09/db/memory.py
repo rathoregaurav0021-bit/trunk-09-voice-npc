@@ -75,11 +75,19 @@ class InMemoryMetricsStore:
         async with self._lock:
             self._records.append((metric, datetime.now(UTC)))
 
-    async def count_caller_calls_since(self, caller_hash: CallerHash, since: datetime) -> int:
+    async def count_caller_calls_since(
+        self,
+        caller_hash: CallerHash,
+        since: datetime,
+        *,
+        before: datetime | None = None,
+    ) -> int:
         target = str(caller_hash)
         async with self._lock:
             return sum(
-                1 for rec, ts in self._records if ts >= since and rec.caller_hash == target
+                1
+                for rec, ts in self._records
+                if ts >= since and (before is None or ts < before) and rec.caller_hash == target
             )
 
     async def sum_cost_since(self, since: datetime) -> Decimal:

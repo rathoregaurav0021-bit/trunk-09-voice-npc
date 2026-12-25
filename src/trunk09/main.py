@@ -101,6 +101,7 @@ def create_app(
         max_calls_per_hour=cfg.max_calls_per_hour_per_caller,
         max_calls_per_day=cfg.max_calls_per_day_per_caller,
         daily_spend_cap_usd=cfg.daily_spend_cap_usd,
+        metrics_store=metrics_store,
     )
     telemetry = TelemetryCollector()
     fsm = MysteryStateMachine()
@@ -119,6 +120,8 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if pg_store is not None:
             await pg_store.connect(run_migrations=True)
+        hydrated = await admission.hydrate()
+        log_event("admission_hydrated", daily_spend_usd=f"{hydrated:.5f}")
         yield
         if router_instance is not None:
             await router_instance.aclose()
