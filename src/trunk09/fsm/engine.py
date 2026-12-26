@@ -59,7 +59,7 @@ _NEGATED_DEFEND_RE = re.compile(
     rf"|(?:have|has|had)\s+no\s+trust(?:\s+in)?"
     rf"|(?:not|isn'?t|is\s+not|wasn'?t|was\s+not|never|hardly)\s+(?:honest|innocent|clean|trustworthy)"
     rf"|not\s+at\s+all\s+(?:honest|innocent|clean|trustworthy)"
-    rf"|don'?t\s+think\b.{{0,20}}\bis\s+(?:innocent|honest|clean|trustworthy)"
+    rf"|don'?t\s+think\b.{{0,20}}\bis\s+(?:actually\s+)?(?:innocent|honest|clean|trustworthy)"
     rf"|(?:no|without(?:\s+an?)?|lacks?(?:\s+an?)?|doesn'?t\s+have(?:\s+an?)?"
     rf"|did(?:n'?t|\s+not)\s+have(?:\s+an?)?)\s+alibi"
     rf"|(?:bharosa|bekasoor|be-kasoor|saccha|sachha|nirdosh|begunah)\s+nahi(?:n)?"
@@ -80,7 +80,9 @@ _DEFEND_RE = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE_SPLIT_RE = re.compile(
-    r"(?:\?|\.|;\s*|\bwait,?\s*|\bno,?\s+actually\b|\bactually,?\s*)",
+    r"(?:\?"
+    r"|(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bProf)(?<!\bSr)(?<!\bJr)(?<!\bSt)(?<!\bCapt)(?<!\bInsp)\.(?!\d)"
+    r"|;\s*|\bwait,?\s*|\bno,?\s+actually,?\s*|(?:,|—|–|-)\s*actually,?\s*)",
     re.IGNORECASE,
 )
 _ACCUSE_RE = re.compile(

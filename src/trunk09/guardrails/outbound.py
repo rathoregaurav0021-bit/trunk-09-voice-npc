@@ -94,21 +94,26 @@ def _trim_to_word_budget(text: str, max_words: int) -> str:
 
 
 def _strip_markup(raw_text: str, *, allow_el_tags: bool) -> tuple[str, bool]:
-    """Unescape HTML entities and strip URLs, HTML/SSML tags, raw delimiters, and disallowed tags."""
+    """Unescape HTML entities, strip invisible chars, markdown links, HTML/SSML, URLs, and disallowed tags."""
     text = html.unescape(raw_text)
     stripped = False
+
+    replaced = _INVISIBLE_CHARS_RE.sub("", text)
+    if replaced != text:
+        stripped = True
+        text = replaced
 
     replaced = _MD_LINK_RE.sub(r"\1", text)
     if replaced != text:
         stripped = True
         text = replaced
 
-    replaced = _URL_RE.sub("", text)
+    replaced = _HTML_TAG_RE.sub(" ", text)
     if replaced != text:
         stripped = True
         text = replaced
 
-    replaced = _HTML_TAG_RE.sub(" ", text)
+    replaced = _URL_RE.sub("", text)
     if replaced != text:
         stripped = True
         text = replaced
@@ -225,9 +230,9 @@ def _build_unescaped_with_origins(
     *,
     decode_end: int | None = None,
 ) -> tuple[str, list[int], list[int]]:
-    """Build case-preserving single-pass HTML-unescaped text with [start, end) raw origins."""
+    """Build case-preserving HTML-unescaped, invisible-stripped text with [start, end) raw origins."""
     limit = len(raw) if decode_end is None else min(len(raw), decode_end)
-    if "&" not in raw[:limit]:
+    if "&" not in raw[:limit] and _INVISIBLE_CHARS_RE.search(raw, 0, limit) is None:
         return raw[:limit], list(range(limit)), list(range(1, limit + 1))
     out_chars: list[str] = []
     starts: list[int] = []
@@ -235,10 +240,13 @@ def _build_unescaped_with_origins(
     pos = 0
     for match in _HTML_ENTITY_OR_REF_RE.finditer(raw, 0, limit):
         for idx in range(pos, match.start()):
-            out_chars.append(raw[idx])
+            ch = raw[idx]
+            if _INVISIBLE_CHARS_RE.fullmatch(ch):
+                continue
+            out_chars.append(ch)
             starts.append(idx)
             ends.append(idx + 1)
-        decoded = html.unescape(match.group(0))
+        decoded = _INVISIBLE_CHARS_RE.sub("", html.unescape(match.group(0)))
         m_start = match.start()
         m_end = match.end()
         for ch in decoded:
@@ -247,7 +255,10 @@ def _build_unescaped_with_origins(
             ends.append(m_end)
         pos = m_end
     for idx in range(pos, limit):
-        out_chars.append(raw[idx])
+        ch = raw[idx]
+        if _INVISIBLE_CHARS_RE.fullmatch(ch):
+            continue
+        out_chars.append(ch)
         starts.append(idx)
         ends.append(idx + 1)
     return "".join(out_chars), starts, ends

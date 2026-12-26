@@ -407,3 +407,41 @@ def test_streaming_entity_encoded_html_tags_do_not_split_or_leak() -> None:
         assert s.stripped_markup is True
 
 
+def test_outbound_html_tag_before_url_and_zero_width_url_parity() -> None:
+    from trunk09.guardrails import StreamingOutboundSanitizer
+
+    anchor = sanitize_outbound('Check <a href="https://evil.test">Click</a> now.')
+    assert anchor.stripped_markup is True
+    assert anchor.safe_text == "Check Click now."
+
+    obfuscated_urls = (
+        "See ht\u200btps://evil.test now.",
+        "See w\u200bww.bad.example now.",
+        "See [link](ht\u200btps://evil.test) now.",
+        "See ht&#8203;tps://evil.test now.",
+    )
+    for raw in obfuscated_urls:
+        res = sanitize_outbound(raw)
+        assert res.stripped_markup is True
+        assert "evil.test" not in res.safe_text
+        assert "bad.example" not in res.safe_text
+        assert "\u200b" not in res.safe_text
+
+    split_cases = [
+        ["See ht\u200btps://", "evil.test ok. "],
+        ["See ht&#8203;", "tps://evil.test ok. "],
+    ]
+    for chunks in split_cases:
+        s = StreamingOutboundSanitizer()
+        emitted = []
+        for chunk in chunks:
+            emitted.extend(s.feed(chunk))
+        tail = s.finish()
+        if tail is not None:
+            emitted.append(tail)
+        joined = "".join(r.safe_text for r in emitted)
+        assert joined == "See ok."
+        assert "evil.test" not in joined
+        assert s.stripped_markup is True
+
+

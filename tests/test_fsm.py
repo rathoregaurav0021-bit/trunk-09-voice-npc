@@ -552,6 +552,9 @@ def test_rare_en_hinglish_stance_phrases_and_self_corrections() -> None:
         "Rao wasn't clean? No, Rao is clean",
         "Rao has no alibi? No wait, he has an alibi",
         "Rao wasn't clean, actually he is clean",
+        "Rao wasn't clean, no actually he is clean",
+        "Rao missed 11.47. He is innocent",
+        "Rao is bad. Actually, he is clean",
         "Rao is innocent, not guilty",
     )
     for phrase in defend_phrases:
@@ -565,6 +568,9 @@ def test_rare_en_hinglish_stance_phrases_and_self_corrections() -> None:
         "Rao wasn't honest",
         "Rao is not at all honest",
         "I don't think Rao is innocent",
+        "I don't think Mr. Rao is innocent",
+        "I don't think Dr. Rao is honest",
+        "I don't think Rao is actually innocent",
     )
     for phrase in accuse_phrases:
         base = CallerState(caller_hash=str(caller), call_count=2, current_node=NodeId.C2_TRUST_CHECK)
