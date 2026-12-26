@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from trunk09.fsm.nodes import COUNTER_CLUE_BANK, NODES, PLOT_GRAVITY_BEATS, SceneNode
 from trunk09.fsm.prompts import PromptPayload, build_prompt_payload
@@ -254,12 +255,35 @@ def _add_clue(clues: tuple[ClueId, ...], clue: ClueId | None) -> tuple[tuple[Clu
     return (*clues, clue), True
 
 
+_HIGH_SENSITIVITY_NODES: frozenset[NodeId] = frozenset(
+    {NodeId.C1_CLIFFHANGER, NodeId.C2_SUSPECT_CONFRONT, NodeId.C3_FINAL_CHOICE}
+)
+_LOW_SENSITIVITY_NODES: frozenset[NodeId] = frozenset(
+    {NodeId.C3_ENDING_TRUTH, NodeId.C3_ENDING_OTHER}
+)
+
+
+def _interrupt_sensitivity_for(
+    node_id: NodeId,
+    tension_level: int,
+) -> Literal["high", "medium", "low"]:
+    if node_id in _LOW_SENSITIVITY_NODES:
+        return "low"
+    if tension_level >= 60 or node_id in _HIGH_SENSITIVITY_NODES:
+        return "high"
+    if tension_level < 30:
+        return "low"
+    return "medium"
+
+
 @dataclass(frozen=True)
 class FSMTransition:
     next_state: CallerState
     prompt_payload: PromptPayload
     sfx_cue: SfxCueId | None = None
+    dtmf_cue: str | None = None
     stt_hints: tuple[str, ...] = ()
+    interrupt_sensitivity: Literal["high", "medium", "low"] | None = None
     direct_utterance: str | None = None
     should_persist: bool = False
     should_end: bool = False
@@ -341,6 +365,7 @@ class MysteryStateMachine:
             prompt_payload=self.build_prompt_payload(updated, None, time_remaining_sec),
             sfx_cue=node.sfx_cue,
             stt_hints=node.stt_hints,
+            interrupt_sensitivity=_interrupt_sensitivity_for(next_node, updated.tension_level),
             direct_utterance=_opening_line(next_node, updated),
             should_persist=True,
         )
@@ -416,6 +441,9 @@ class MysteryStateMachine:
                     prompt_payload=self.build_prompt_payload(updated, None, time_remaining_sec),
                     sfx_cue=SfxCueId.VAULT_CHIME,
                     stt_hints=node.stt_hints,
+                    interrupt_sensitivity=_interrupt_sensitivity_for(
+                        next_node, updated.tension_level
+                    ),
                     direct_utterance=(
                         "[gasp] Wait—the brass latch clicked open! "
                         "The signed manifest strip is right here. Do we publish the truth, "
@@ -434,6 +462,9 @@ class MysteryStateMachine:
                 next_state=updated,
                 prompt_payload=self.build_prompt_payload(updated, None, time_remaining_sec),
                 sfx_cue=SfxCueId.LINE_STATIC,
+                interrupt_sensitivity=_interrupt_sensitivity_for(
+                    updated.current_node, updated.tension_level
+                ),
                 direct_utterance="That relay didn't catch — wrong extension. Try again carefully.",
                 should_persist=False,
             )
@@ -633,7 +664,9 @@ class MysteryStateMachine:
                 contradiction_hint=contradiction_hint,
             ),
             sfx_cue=target_node.sfx_cue if node_changed else None,
+            dtmf_cue=target_node.dtmf_cue if node_changed else None,
             stt_hints=target_node.stt_hints,
+            interrupt_sensitivity=_interrupt_sensitivity_for(next_node, tension),
             should_persist=(
                 node_changed
                 or clue_changed

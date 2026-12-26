@@ -24,6 +24,7 @@ class SceneNode:
     next_clue_trigger_hint: str | None
     clue_on_enter: ClueId | None = None
     sfx_cue: SfxCueId | None = None
+    dtmf_cue: str | None = None
     stt_hints: tuple[str, ...] = ("Meera Sen", "Trunk 09", "tiffin", "11:47", "Rao", "Bhat", "Nair")
 
 
@@ -88,6 +89,7 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="weary_guarded_en_in",
         next_clue_trigger_hint="Let slip you assumed the Night Stationmaster was calling about the missing 11:47 Local.",
         sfx_cue=SfxCueId.RAIN_INTRO,
+        stt_hints=("Meera Sen", "Trunk 09", "Case File 047", "11:47", "stationmaster"),
     ),
     NodeId.C1_MISTAKEN_ID: SceneNode(
         node_id=NodeId.C1_MISTAKEN_ID,
@@ -102,6 +104,7 @@ NODES: dict[NodeId, SceneNode] = {
         next_clue_trigger_hint="Mention an unclaimed item on the counter if the caller presses about what was left behind.",
         clue_on_enter=ClueId.CLUE_TIMETABLE,
         sfx_cue=SfxCueId.PAPER_RUSTLE,
+        stt_hints=("11:47", "Platform 2", "Rao", "Bhat", "Nair", "logbook", "timetable", "register"),
     ),
     NodeId.C1_TIFFIN_CLUE: SceneNode(
         node_id=NodeId.C1_TIFFIN_CLUE,
@@ -116,6 +119,7 @@ NODES: dict[NodeId, SceneNode] = {
         next_clue_trigger_hint="Hint there was something flat and magnetic tucked inside the bottom tray.",
         clue_on_enter=ClueId.CLUE_TIFFIN,
         sfx_cue=SfxCueId.RELAY_CLICK,
+        stt_hints=("tiffin", "brass tiffin", "dabba", "Tag 047", "Rao", "Bhat", "Nair", "newsprint"),
     ),
     NodeId.C1_TAPE_FRAGMENT: SceneNode(
         node_id=NodeId.C1_TAPE_FRAGMENT,
@@ -131,6 +135,8 @@ NODES: dict[NodeId, SceneNode] = {
         next_clue_trigger_hint="Warn that the exchange trunk is buzzing and ask them to call back once the line clears.",
         clue_on_enter=ClueId.CLUE_TAPE_NUM,
         sfx_cue=SfxCueId.TAPE_STINGER,
+        dtmf_cue="w4w9",
+        stt_hints=("tape", "cassette", "reel", "spool", "awaz", "recording", "locker", "Rao", "Bhat", "Nair"),
     ),
     NodeId.C1_CLIFFHANGER: SceneNode(
         node_id=NodeId.C1_CLIFFHANGER,
@@ -143,6 +149,7 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="urgent_hinglish",
         next_clue_trigger_hint=None,
         sfx_cue=SfxCueId.LINE_STATIC,
+        stt_hints=("corridor", "wet boots", "Trunk 09", "pencil", "call back", "line static"),
     ),
     # --- Call #2: The Ledger Crack (5 nodes) ---
     NodeId.C2_RETURN_GREETING: SceneNode(
@@ -157,6 +164,7 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="hushed_familiar_hinglish",
         next_clue_trigger_hint="Ask whether they intend to help uncover the truth or hand the file to HQ.",
         sfx_cue=SfxCueId.RELAY_CLICK,
+        stt_hints=("Tag 047", "witness", "Rao", "Bhat", "Nair", "blotter", "corridor"),
     ),
     NodeId.C2_TRUST_CHECK: SceneNode(
         node_id=NodeId.C2_TRUST_CHECK,
@@ -170,6 +178,7 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="guarded_or_warm_hinglish",
         next_clue_trigger_hint="Invite the caller to compare what Rao, Bhat, and Nair claimed about the clock.",
         sfx_cue=SfxCueId.PAPER_RUSTLE,
+        stt_hints=("Rao", "Bhat", "Nair", "landline", "lantern", "carbon ledger", "bharosa", "trust"),
     ),
     NodeId.C2_TAPE_CLUE: SceneNode(
         node_id=NodeId.C2_TAPE_CLUE,
@@ -184,6 +193,7 @@ NODES: dict[NodeId, SceneNode] = {
         next_clue_trigger_hint="Ask which night-shift witness statement clashes with the midnight bell.",
         clue_on_enter=ClueId.CLUE_CONDUCTOR,
         sfx_cue=SfxCueId.TAPE_STINGER,
+        stt_hints=("tape", "reel", "platform bell", "midnight", "twelve", "drawer", "Rao", "Bhat", "Nair"),
     ),
     NodeId.C2_SUSPECT_CONFRONT: SceneNode(
         node_id=NodeId.C2_SUSPECT_CONFRONT,
@@ -199,6 +209,18 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="sharp_rattled_hinglish",
         next_clue_trigger_hint="Tell the caller they can dial the vault extension digits ending with hash on the next call.",
         sfx_cue=SfxCueId.PAPER_RUSTLE,
+        stt_hints=(
+            "Rao",
+            "Bhat",
+            "Nair",
+            "stationmaster",
+            "conductor",
+            "clerk",
+            "alibi",
+            "coal dust",
+            "newsprint",
+            "dry stamp",
+        ),
     ),
     NodeId.C2_LOCKER_HINT: SceneNode(
         node_id=NodeId.C2_LOCKER_HINT,
@@ -212,6 +234,7 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="low_conspiratorial_hinglish",
         next_clue_trigger_hint="Encourage them to hang up, stay quiet, and dial the keypad extension when ready.",
         sfx_cue=SfxCueId.LINE_STATIC,
+        stt_hints=("Vault 09", "keypad", "hash", "extension", "April nine", "twelfth bell", "locker"),
     ),
     # --- Call #3: Vault 09 (4 nodes) ---
     NodeId.C3_VAULT_ENTRY: SceneNode(
@@ -226,6 +249,7 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="breathless_hinglish",
         next_clue_trigger_hint="Ask the caller to enter the digits on their keypad now.",
         sfx_cue=SfxCueId.RELAY_CLICK,
+        stt_hints=("Vault 09", "keypad", "extension", "hash", "four digits", "latch"),
     ),
     NodeId.C3_FINAL_CHOICE: SceneNode(
         node_id=NodeId.C3_FINAL_CHOICE,
@@ -238,6 +262,7 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="emotional_hinglish",
         next_clue_trigger_hint="Listen for whether they choose truth, cover-up, or betrayal.",
         sfx_cue=SfxCueId.VAULT_CHIME,
+        stt_hints=("publish", "truth", "newspaper", "sach", "seal", "cover", "hide", "HQ", "sell", "betray"),
     ),
     NodeId.C3_ENDING_TRUTH: SceneNode(
         node_id=NodeId.C3_ENDING_TRUTH,
@@ -250,6 +275,7 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="soft_relieved_hinglish",
         next_clue_trigger_hint=None,
         sfx_cue=SfxCueId.VAULT_CHIME,
+        stt_hints=("Case File 047", "truth", "morning paper", "star zero"),
     ),
     NodeId.C3_ENDING_OTHER: SceneNode(
         node_id=NodeId.C3_ENDING_OTHER,
@@ -262,5 +288,6 @@ NODES: dict[NodeId, SceneNode] = {
         deflection_style="haunted_resigned_hinglish",
         next_clue_trigger_hint=None,
         sfx_cue=SfxCueId.LINE_STATIC,
+        stt_hints=("Vault 09", "sealed", "HQ", "star zero"),
     ),
 }

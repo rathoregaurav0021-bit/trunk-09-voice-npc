@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import TypeAdapter, ValidationError
@@ -17,7 +18,7 @@ from trunk09.admission import AdmissionController
 from trunk09.config import AppSettings
 from trunk09.db.protocol import CallerStore, MetricsStore, NonceStore
 from trunk09.errors import ErrorCode, Trunk09Error
-from trunk09.fsm.engine import MysteryStateMachine
+from trunk09.fsm.engine import FSMTransition, MysteryStateMachine
 from trunk09.fsm.prompts import PromptPayload
 from trunk09.guardrails.inbound import sanitize_inbound
 from trunk09.guardrails.outbound import (
@@ -38,10 +39,14 @@ from trunk09.sfx.cues import SILENCE_CUE_THRESHOLD_MS, get_cue_url
 from trunk09.telemetry import TelemetryCollector, log_event
 from trunk09.transport.protocol import TurnEvent
 from trunk09.transport.relay_models import (
+    RelayConfigCmd,
+    RelayConfigSession,
     RelayEndCmd,
     RelayHintsCmd,
     RelayInboundMessage,
+    RelayLanguageCmd,
     RelayPlayCmd,
+    RelaySendDigitsCmd,
     RelaySetupEvent,
     RelayTextCmd,
 )
@@ -164,6 +169,36 @@ class ConversationRelayAdapter:
         if not hints:
             return
         cmd = RelayHintsCmd(hints=",".join(hints))
+        await self._send_json(cmd.model_dump())
+
+    async def update_config(
+        self,
+        *,
+        interrupt_sensitivity: Literal["high", "medium", "low"] | None = None,
+    ) -> None:
+        if interrupt_sensitivity is None:
+            return
+        cmd = RelayConfigCmd(
+            session=RelayConfigSession(interruptSensitivity=interrupt_sensitivity)
+        )
+        await self._send_json(cmd.model_dump(exclude_none=True))
+
+    async def switch_language(
+        self,
+        *,
+        tts_language: str | None = None,
+        transcription_language: str | None = None,
+        hints: list[str] | None = None,
+    ) -> None:
+        cmd = RelayLanguageCmd(
+            ttsLanguage=tts_language,
+            transcriptionLanguage=transcription_language,
+            hints=",".join(hints) if hints else None,
+        )
+        await self._send_json(cmd.model_dump(exclude_none=True))
+
+    async def send_digits(self, digits: str) -> None:
+        cmd = RelaySendDigitsCmd(digits=digits)
         await self._send_json(cmd.model_dump())
 
     async def end_call(
@@ -290,6 +325,22 @@ class CallSessionRunner:
         active_turn_task: asyncio.Task[None] | None = None
         pending_end_reason: EndedReason | None = None
         active_node: str | None = None
+        last_hints: tuple[str, ...] = ()
+        last_interrupt_sensitivity: Literal["high", "medium", "low"] = "medium"
+
+        async def _apply_relay_controls(tx: FSMTransition) -> None:
+            nonlocal last_hints, last_interrupt_sensitivity
+            if tx.stt_hints and tx.stt_hints != last_hints:
+                await adapter.update_hints(list(tx.stt_hints))
+                last_hints = tx.stt_hints
+            if (
+                tx.interrupt_sensitivity is not None
+                and tx.interrupt_sensitivity != last_interrupt_sensitivity
+            ):
+                await adapter.update_config(interrupt_sensitivity=tx.interrupt_sensitivity)
+                last_interrupt_sensitivity = tx.interrupt_sensitivity
+            if tx.dtmf_cue:
+                await adapter.send_digits(tx.dtmf_cue)
 
         async def _move_active_node(new_node: str | None) -> None:
             nonlocal active_node
@@ -312,8 +363,7 @@ class CallSessionRunner:
             await _move_active_node(state.current_node.value)
             if start_tx.sfx_cue:
                 await adapter.play_sfx(start_tx.sfx_cue)
-            if start_tx.stt_hints:
-                await adapter.update_hints(list(start_tx.stt_hints))
+            await _apply_relay_controls(start_tx)
             if start_tx.should_persist:
                 await self._caller_store.upsert(state)
 
@@ -641,6 +691,8 @@ class CallSessionRunner:
                             await self._caller_store.delete(caller_hash)
                         else:
                             await _move_active_node(state.current_node.value)
+                            if not tx.should_end:
+                                await _apply_relay_controls(tx)
                             if tx.should_persist:
                                 await self._caller_store.upsert(state)
                         if tx.direct_utterance:
@@ -691,6 +743,8 @@ class CallSessionRunner:
                     )
                     if tx.sfx_cue:
                         await adapter.play_sfx(tx.sfx_cue)
+                    if not tx.should_end:
+                        await _apply_relay_controls(tx)
                     if tx.should_persist:
                         await self._caller_store.upsert(state)
 

@@ -660,3 +660,101 @@ def test_on_call_start_opening_lines_match_node_state() -> None:
     assert "kaun bol raha hai" not in c3_other.direct_utterance
     assert "closed" in c3_other.direct_utterance.lower()
     assert c3_other.direct_utterance != c3_truth.direct_utterance
+
+
+def test_per_node_stt_hints_and_dtmf_cue_are_spoiler_safe() -> None:
+    assert len(NODES) == 14
+    for node_id, node in NODES.items():
+        assert node.stt_hints, f"{node_id} must define non-empty stt_hints"
+        combined_hints = " ".join(node.stt_hints).lower()
+        for banned in LOCKED_LITERALS:
+            assert banned.lower() not in combined_hints, f"{node_id} hints leaked {banned}"
+        if node.dtmf_cue is not None:
+            for banned in LOCKED_LITERALS:
+                assert banned.lower() not in node.dtmf_cue.lower()
+            assert node_id is NodeId.C1_TAPE_FRAGMENT
+            assert node.dtmf_cue == "w4w9"
+
+    assert NODES[NodeId.C1_TIFFIN_CLUE].stt_hints != NODES[NodeId.C3_FINAL_CHOICE].stt_hints
+    assert NODES[NodeId.C1_TAPE_FRAGMENT].dtmf_cue == "w4w9"
+
+
+def test_dtmf_cue_fires_only_when_entering_tape_fragment() -> None:
+    fsm = MysteryStateMachine()
+    caller = hash_caller(TEST_PEPPER, "+14155550177")
+    state = CallerState(caller_hash=caller, call_count=1, current_node=NodeId.C1_TIFFIN_CLUE)
+
+    entered = fsm.on_utterance(state, sanitize_inbound("open the tiffin, what is inside?"))
+    assert entered.next_state.current_node is NodeId.C1_TAPE_FRAGMENT
+    assert entered.dtmf_cue == "w4w9"
+
+    # Follow-up turn staying on C1_TAPE_FRAGMENT must not replay sendDigits.
+    # C1_TAPE_FRAGMENT advances straight to C1_CLIFFHANGER which has dtmf_cue=None.
+    follow = fsm.on_utterance(entered.next_state, sanitize_inbound("play it again"))
+    assert follow.dtmf_cue is None
+
+    # Starting a call directly on C1_TAPE_FRAGMENT (already in node) must not trigger dtmf_cue.
+    direct = fsm.on_call_start(
+        CallerState(caller_hash=caller, call_count=0, current_node=NodeId.C1_TAPE_FRAGMENT)
+    )
+    assert direct.dtmf_cue is None
+
+
+def test_interrupt_sensitivity_mapping_across_tension_and_nodes() -> None:
+    fsm = MysteryStateMachine()
+    caller = hash_caller(TEST_PEPPER, "+14155550178")
+
+    calm = fsm.on_call_start(
+        CallerState(caller_hash=caller, call_count=0, tension_level=20)
+    )
+    assert calm.interrupt_sensitivity == "low"
+
+    neutral = fsm.on_call_start(
+        CallerState(caller_hash=caller, call_count=0, tension_level=30)
+    )
+    assert neutral.interrupt_sensitivity == "medium"
+
+    high_tension = fsm.on_utterance(
+        CallerState(
+            caller_hash=caller,
+            call_count=1,
+            current_node=NodeId.C1_MISTAKEN_ID,
+            tension_level=50,
+        ),
+        sanitize_inbound("you are lying, call the police!"),
+    )
+    assert high_tension.next_state.tension_level >= 60
+    assert high_tension.interrupt_sensitivity == "high"
+
+    for start_node, call_count, expected_node in (
+        (NodeId.C1_TAPE_FRAGMENT, 1, NodeId.C1_CLIFFHANGER),
+        (NodeId.C2_TAPE_CLUE, 2, NodeId.C2_SUSPECT_CONFRONT),
+    ):
+        tx = fsm.on_utterance(
+            CallerState(
+                caller_hash=caller,
+                call_count=call_count,
+                current_node=start_node,
+                tension_level=35,
+            ),
+            sanitize_inbound("okay"),
+        )
+        assert tx.next_state.current_node is expected_node
+        assert tx.interrupt_sensitivity == "high"
+
+    c3_final = fsm.on_call_start(
+        CallerState(
+            caller_hash=caller,
+            call_count=2,
+            current_node=NodeId.C3_FINAL_CHOICE,
+            tension_level=35,
+        )
+    )
+    assert c3_final.next_state.current_node is NodeId.C3_FINAL_CHOICE
+    assert c3_final.interrupt_sensitivity == "high"
+
+    for node_id in (NodeId.C3_ENDING_TRUTH, NodeId.C3_ENDING_OTHER):
+        tx = fsm.on_call_start(
+            CallerState(caller_hash=caller, call_count=3, current_node=node_id, tension_level=80)
+        )
+        assert tx.interrupt_sensitivity == "low"

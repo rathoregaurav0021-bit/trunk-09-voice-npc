@@ -3,6 +3,8 @@
 from trunk09.transport.protocol import TurnEvent, VoiceTransportAdapter
 from trunk09.transport.relay_models import (
     RelayConfigCmd,
+    RelayConfigLanguage,
+    RelayConfigSession,
     RelayDtmfEvent,
     RelayEndCmd,
     RelayErrorEvent,
@@ -24,6 +26,8 @@ __all__ = [
     "CallSessionRunner",
     "ConversationRelayAdapter",
     "RelayConfigCmd",
+    "RelayConfigLanguage",
+    "RelayConfigSession",
     "RelayDtmfEvent",
     "RelayEndCmd",
     "RelayErrorEvent",

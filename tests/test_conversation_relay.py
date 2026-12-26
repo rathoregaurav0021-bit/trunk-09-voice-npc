@@ -25,7 +25,13 @@ from trunk09.security import hash_call_sid, hash_caller, mint_ws_jwt
 from trunk09.telemetry import TelemetryCollector
 from trunk09.transport import (
     CallSessionRunner,
+    ConversationRelayAdapter,
+    RelayConfigCmd,
+    RelayConfigLanguage,
+    RelayConfigSession,
+    RelayLanguageCmd,
     RelayPlayCmd,
+    RelaySendDigitsCmd,
     build_conversation_relay_twiml,
     build_static_say_twiml,
 )
@@ -2038,3 +2044,285 @@ async def test_active_node_count_tracks_live_call_and_clears_on_reset(
     assert after["activeNodeCounts"] == {}
     assert after["fsmNodeCounts"] == {}
     await router.aclose()
+
+
+def test_relay_config_language_and_send_digits_wire_schemas() -> None:
+    cfg = RelayConfigCmd(session=RelayConfigSession(interruptSensitivity="high"))
+    dumped = cfg.model_dump(exclude_none=True)
+    assert dumped == {"type": "config", "session": {"interruptSensitivity": "high"}}
+
+    lang_cfg = RelayConfigCmd(
+        language=RelayConfigLanguage(code="en-IN", hints="tiffin,Rao")
+    )
+    assert lang_cfg.model_dump(exclude_none=True) == {
+        "type": "config",
+        "language": {"code": "en-IN", "hints": "tiffin,Rao"},
+    }
+
+    with pytest.raises(ValidationError):
+        RelayConfigCmd()
+    with pytest.raises(ValidationError):
+        RelayConfigCmd(language=RelayConfigLanguage(code="en-IN"))
+    with pytest.raises(ValidationError):
+        RelayConfigCmd(language=[])
+    with pytest.raises(ValidationError):
+        RelayConfigCmd(
+            language=[
+                RelayConfigLanguage(code="en-IN", hints="tiffin"),
+                RelayConfigLanguage(code="hi-IN"),
+            ]
+        )
+    with pytest.raises(ValidationError):
+        RelayConfigCmd(
+            language=[
+                RelayConfigLanguage(code="en-IN", hints="tiffin"),
+                RelayConfigLanguage(code="en-IN", hints="Rao"),
+            ]
+        )
+    with pytest.raises(ValidationError):
+        RelayConfigCmd(
+            language=RelayConfigLanguage(code="en-IN", hints="tiffin"),
+            session=RelayConfigSession(),
+        )
+    with pytest.raises(ValidationError):
+        RelayConfigCmd(session=RelayConfigSession())
+    with pytest.raises(ValidationError):
+        RelayConfigCmd.model_validate({"type": "config", "interruptSensitivity": "high"})
+
+    lang = RelayLanguageCmd(
+        ttsLanguage="hi-IN",
+        transcriptionLanguage="hi-IN",
+        hints="tiffin,dabba",
+    )
+    assert lang.model_dump(exclude_none=True) == {
+        "type": "language",
+        "ttsLanguage": "hi-IN",
+        "transcriptionLanguage": "hi-IN",
+        "hints": "tiffin,dabba",
+    }
+    with pytest.raises(ValidationError):
+        RelayLanguageCmd()
+    with pytest.raises(ValidationError):
+        RelayLanguageCmd(ttsLanguage="  ")
+    with pytest.raises(ValidationError):
+        RelayLanguageCmd(transcriptionLanguage="")
+    with pytest.raises(ValidationError):
+        RelayLanguageCmd(ttsLanguage="hi-IN", hints="tiffin")
+    with pytest.raises(ValidationError):
+        RelayLanguageCmd(transcriptionLanguage="hi-IN", voice="IvLWq57RKibBrqZGpQrC")
+
+    digits = RelaySendDigitsCmd(digits="w4w9")
+    assert digits.model_dump() == {"type": "sendDigits", "digits": "w4w9"}
+    with pytest.raises(ValidationError):
+        RelaySendDigitsCmd(digits="")
+    with pytest.raises(ValidationError):
+        RelaySendDigitsCmd(digits="abc")
+
+
+async def test_adapter_switch_language_update_config_and_send_digits() -> None:
+    ws = _FakeWebSocket([])
+    adapter = ConversationRelayAdapter(ws, "https://trunk09.example")  # type: ignore[arg-type]
+    await adapter.update_config(interrupt_sensitivity="low")
+    await adapter.update_config()  # no-op
+    await adapter.switch_language(
+        tts_language="hi-IN",
+        transcription_language="hi-IN",
+        hints=["tiffin", "Rao"],
+    )
+    await adapter.send_digits("w4w9")
+    assert ws.sent == [
+        {"type": "config", "session": {"interruptSensitivity": "low"}},
+        {
+            "type": "language",
+            "ttsLanguage": "hi-IN",
+            "transcriptionLanguage": "hi-IN",
+            "hints": "tiffin,Rao",
+        },
+        {"type": "sendDigits", "digits": "w4w9"},
+    ]
+
+
+async def test_runner_refreshes_hints_emits_tape_digits_and_updates_config_on_change(
+    test_settings: AppSettings,
+) -> None:
+    turn_done = [asyncio.Event() for _ in range(5)]
+    turn_idx_ref = [0]
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta="Got it.",
+            is_final=True,
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and "Got it." in str(msg.get("token", "")):
+            idx = turn_idx_ref[0]
+            if idx < len(turn_done):
+                turn_done[idx].set()
+                turn_idx_ref[0] += 1
+
+    router = LLMRouter([_ScriptedLLMProvider(handler)])
+    runner, _, _, _ = _make_runner(test_settings, router)
+    call_hash = hash_call_sid(TEST_PEPPER, "CA950")
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame("CA950", jwt_tok)),
+            # Turn 0: C1_HOOK -> C1_MISTAKEN_ID (hints refresh)
+            (None, {"type": "prompt", "voicePrompt": "Hello?", "lang": "en", "last": True}),
+            # Turn 1: C1_MISTAKEN_ID stays put (no duplicate hints frame!)
+            (
+                turn_done[0],
+                {"type": "prompt", "voicePrompt": "Tell me more", "lang": "en", "last": True},
+            ),
+            # Turn 2: C1_MISTAKEN_ID -> C1_TIFFIN_CLUE (hints refresh)
+            (
+                turn_done[1],
+                {"type": "prompt", "voicePrompt": "What about the brass tiffin?", "lang": "en", "last": True},
+            ),
+            # Turn 3: C1_TIFFIN_CLUE -> C1_TAPE_FRAGMENT (hints + tape_stinger.mp3 + sendDigits w4w9)
+            (
+                turn_done[2],
+                {"type": "prompt", "voicePrompt": "Open the tiffin inside", "lang": "en", "last": True},
+            ),
+            # Turn 4: C1_TAPE_FRAGMENT -> C1_CLIFFHANGER (hints + interruptSensitivity high)
+            (
+                turn_done[3],
+                {"type": "prompt", "voicePrompt": "What next?", "lang": "en", "last": True},
+            ),
+        ],
+        on_send=_on_send,
+        disconnect_gate=turn_done[4],
+    )
+    await _run_bounded(runner, ws)
+    await router.aclose()
+
+    hints_msgs = [m for m in ws.sent if m.get("type") == "hints"]
+    # Initial C1_HOOK + C1_MISTAKEN_ID (once, not repeated on Turn 1) + C1_TIFFIN_CLUE + C1_TAPE_FRAGMENT + C1_CLIFFHANGER
+    assert len(hints_msgs) == 5
+    assert "Case File 047" in str(hints_msgs[0]["hints"])
+    assert "logbook" in str(hints_msgs[1]["hints"])
+    assert "dabba" in str(hints_msgs[2]["hints"])
+    assert "cassette" in str(hints_msgs[3]["hints"])
+    assert "wet boots" in str(hints_msgs[4]["hints"])
+
+    digits_msgs = [m for m in ws.sent if m.get("type") == "sendDigits"]
+    assert digits_msgs == [{"type": "sendDigits", "digits": "w4w9"}]
+
+    # tape_stinger.mp3 must precede sendDigits w4w9.
+    tape_play_idx = next(
+        i
+        for i, m in enumerate(ws.sent)
+        if m.get("type") == "play" and "tape_stinger.mp3" in str(m.get("source", ""))
+    )
+    digits_idx = next(i for i, m in enumerate(ws.sent) if m.get("type") == "sendDigits")
+    assert tape_play_idx < digits_idx
+
+    # High sensitivity config sent once on C1_CLIFFHANGER, nested shape, zero language mutation frames.
+    config_msgs = [m for m in ws.sent if m.get("type") == "config"]
+    assert config_msgs == [{"type": "config", "session": {"interruptSensitivity": "high"}}]
+    assert not any(m.get("type") == "language" for m in ws.sent)
+
+
+async def test_runner_dtmf_vault_unlock_refreshes_hints_and_config(
+    test_settings: AppSettings,
+) -> None:
+    call_hash = hash_call_sid(TEST_PEPPER, "CA951")
+    caller_hash = hash_caller(TEST_PEPPER, "+14155550199")
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+    callers = InMemoryCallerStore()
+    await callers.upsert(
+        CallerState(
+            caller_hash=str(caller_hash),
+            call_count=2,
+            current_node=NodeId.C2_LOCKER_HINT,
+            tension_level=35,
+        )
+    )
+    unlocked_spoken = asyncio.Event()
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and "brass latch clicked open" in str(msg.get("token", "")):
+            unlocked_spoken.set()
+
+    runner, _, _, _ = _make_runner(test_settings, None, callers=callers)
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame("CA951", jwt_tok)),
+            (None, {"type": "dtmf", "digit": "4"}),
+            (None, {"type": "dtmf", "digit": "9"}),
+            (None, {"type": "dtmf", "digit": "1"}),
+            (None, {"type": "dtmf", "digit": "2"}),
+            (None, {"type": "dtmf", "digit": "#"}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=unlocked_spoken,
+    )
+    await _run_bounded(runner, ws)
+
+    hints_msgs = [m for m in ws.sent if m.get("type") == "hints"]
+    assert len(hints_msgs) == 2
+    assert "four digits" in str(hints_msgs[0]["hints"])
+    assert "publish" in str(hints_msgs[1]["hints"])
+    config_msgs = [m for m in ws.sent if m.get("type") == "config"]
+    assert config_msgs == [{"type": "config", "session": {"interruptSensitivity": "high"}}]
+    assert not any(m.get("type") == "sendDigits" for m in ws.sent)
+
+
+async def test_runner_deduplicates_high_tension_config_frames(
+    test_settings: AppSettings,
+) -> None:
+    turn_done = [asyncio.Event() for _ in range(3)]
+    turn_idx_ref = [0]
+
+    async def handler(_idx: int, _req: LLMRequest) -> AsyncIterator[LLMStreamChunk]:
+        yield LLMStreamChunk(
+            delta="Calm down.",
+            is_final=True,
+            provider=ProviderKind.OPENAI,
+            model="gpt-4.1-mini",
+        )
+
+    def _on_send(msg: dict[str, object]) -> None:
+        if msg.get("type") == "text" and "Calm down." in str(msg.get("token", "")):
+            idx = turn_idx_ref[0]
+            if idx < len(turn_done):
+                turn_done[idx].set()
+                turn_idx_ref[0] += 1
+
+    call_hash = hash_call_sid(TEST_PEPPER, "CA952")
+    caller_hash = hash_caller(TEST_PEPPER, "+14155550199")
+    jwt_tok, _, _ = mint_ws_jwt(TEST_JWT_SECRET, call_hash, ttl_sec=60)
+    callers = InMemoryCallerStore()
+    await callers.upsert(
+        CallerState(
+            caller_hash=str(caller_hash),
+            call_count=0,
+            current_node=NodeId.C1_HOOK,
+            tension_level=48,
+        )
+    )
+    router = LLMRouter([_ScriptedLLMProvider(handler)])
+    runner, _, _, _ = _make_runner(test_settings, router, callers=callers)
+
+    ws = _GatedWebSocket(
+        [
+            (None, _setup_frame("CA952", jwt_tok)),
+            # 48 + 12 = 60 -> emits config high once
+            (None, {"type": "prompt", "voicePrompt": "You are lying, police!", "lang": "en", "last": True}),
+            # 60 + 12 = 72 -> stays high, no duplicate config
+            (turn_done[0], {"type": "prompt", "voicePrompt": "Police hurry!", "lang": "en", "last": True}),
+            # 72 + 12 = 84 -> stays high, no duplicate config
+            (turn_done[1], {"type": "prompt", "voicePrompt": "Stop lying!", "lang": "en", "last": True}),
+        ],
+        on_send=_on_send,
+        disconnect_gate=turn_done[2],
+    )
+    await _run_bounded(runner, ws)
+    await router.aclose()
+
+    config_msgs = [m for m in ws.sent if m.get("type") == "config"]
+    assert config_msgs == [{"type": "config", "session": {"interruptSensitivity": "high"}}]
