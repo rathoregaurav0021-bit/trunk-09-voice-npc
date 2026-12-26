@@ -15,6 +15,8 @@ SFX_CUES: dict[SfxCueId, str] = {
     SfxCueId.VAULT_CHIME: "vault_chime.mp3",
     SfxCueId.TAPE_STINGER: "tape_stinger.mp3",
     SfxCueId.BATTERY_WARNING: "battery_warning.mp3",
+    SfxCueId.CORRIDOR_FOOTSTEPS: "corridor_footsteps.mp3",
+    SfxCueId.TRUNK_RING: "trunk_ring.mp3",
 }
 
 

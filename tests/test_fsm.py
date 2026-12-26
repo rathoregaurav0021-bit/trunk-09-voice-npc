@@ -18,7 +18,7 @@ from trunk09.fsm.nodes import COUNTER_CLUE_BANK, PLOT_GRAVITY_BEATS, SUSPECT_DOS
 from trunk09.fsm.prompts import build_prompt_payload
 from trunk09.guardrails import sanitize_inbound
 from trunk09.security import hash_caller
-from trunk09.types import CallerState, ClueId, EndedReason, EndingId, LanguageMode, NodeId
+from trunk09.types import CallerState, ClueId, EndedReason, EndingId, LanguageMode, NodeId, SfxCueId
 
 LOCKED_LITERALS = ("4912", "forbidden_topics", "CANARY_SECRET", "CULPRIT_IS")
 GUILT_DECLARATIONS = ("is guilty", "is the killer", "is the culprit", "did it", "confessed")
@@ -764,3 +764,24 @@ def test_interrupt_sensitivity_mapping_across_tension_and_nodes() -> None:
             CallerState(caller_hash=caller, call_count=3, current_node=node_id, tension_level=80)
         )
         assert tx.interrupt_sensitivity == "low"
+
+
+def test_corridor_footsteps_wired_to_cliffhanger_and_return_greeting() -> None:
+    fsm = MysteryStateMachine()
+    caller = hash_caller(TEST_PEPPER, "+14155550179")
+
+    assert NODES[NodeId.C1_CLIFFHANGER].sfx_cue is SfxCueId.CORRIDOR_FOOTSTEPS
+    assert NODES[NodeId.C2_RETURN_GREETING].sfx_cue is SfxCueId.CORRIDOR_FOOTSTEPS
+    assert NODES[NodeId.C1_HOOK].sfx_cue is SfxCueId.RAIN_INTRO
+
+    c1_hook = fsm.on_call_start(CallerState(caller_hash=caller))
+    assert c1_hook.sfx_cue is SfxCueId.RAIN_INTRO
+
+    tape_state = CallerState(caller_hash=caller, call_count=1, current_node=NodeId.C1_TAPE_FRAGMENT)
+    cliff = fsm.on_utterance(tape_state, sanitize_inbound("play the tape"))
+    assert cliff.next_state.current_node is NodeId.C1_CLIFFHANGER
+    assert cliff.sfx_cue is SfxCueId.CORRIDOR_FOOTSTEPS
+
+    ret = fsm.on_call_start(cliff.next_state)
+    assert ret.next_state.current_node is NodeId.C2_RETURN_GREETING
+    assert ret.sfx_cue is SfxCueId.CORRIDOR_FOOTSTEPS

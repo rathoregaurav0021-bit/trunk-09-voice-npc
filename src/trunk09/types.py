@@ -84,6 +84,8 @@ class SfxCueId(StrEnum):
     VAULT_CHIME = "vault_chime"
     TAPE_STINGER = "tape_stinger"
     BATTERY_WARNING = "battery_warning"
+    CORRIDOR_FOOTSTEPS = "corridor_footsteps"
+    TRUNK_RING = "trunk_ring"
 
 
 class ProviderKind(StrEnum):

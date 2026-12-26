@@ -148,7 +148,7 @@ NODES: dict[NodeId, SceneNode] = {
         ),
         deflection_style="urgent_hinglish",
         next_clue_trigger_hint=None,
-        sfx_cue=SfxCueId.LINE_STATIC,
+        sfx_cue=SfxCueId.CORRIDOR_FOOTSTEPS,
         stt_hints=("corridor", "wet boots", "Trunk 09", "pencil", "call back", "line static"),
     ),
     # --- Call #2: The Ledger Crack (5 nodes) ---
@@ -163,7 +163,7 @@ NODES: dict[NodeId, SceneNode] = {
         ),
         deflection_style="hushed_familiar_hinglish",
         next_clue_trigger_hint="Ask whether they intend to help uncover the truth or hand the file to HQ.",
-        sfx_cue=SfxCueId.RELAY_CLICK,
+        sfx_cue=SfxCueId.CORRIDOR_FOOTSTEPS,
         stt_hints=("Tag 047", "witness", "Rao", "Bhat", "Nair", "blotter", "corridor"),
     ),
     NodeId.C2_TRUST_CHECK: SceneNode(

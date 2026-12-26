@@ -1,4 +1,4 @@
-"""Generate all 8 pre-rendered Noir SFX stingers as compact 8 kHz mono MP3 files."""
+"""Generate all pre-rendered Noir SFX stingers as compact 8 kHz mono MP3 files."""
 
 from __future__ import annotations
 

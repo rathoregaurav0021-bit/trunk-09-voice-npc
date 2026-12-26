@@ -1,22 +1,21 @@
-# Orchestrator State: `history-and-stance`
+# Orchestrator State: `m2-dsp-foley`
 
-- **Updated**: 2026-12-24T22:00:20Z
-- **Current Wave**: 2
+- **Updated**: 2026-12-26T09:31:34Z
+- **Current Wave**: 1
 - **Status**: `verified`
-- **Branch**: `orchestrator/history-and-stance`
+- **Branch**: `orchestrator/m2-dsp-foley`
 - **Last Commit**: `none`
 
 ## Objective (Original Spec — Re-read Every Wave)
-Add in-RAM rolling 12-message (user, assistant) history window in src/trunk09/transport/relay_ws.py (excluding canary, injection, error, and cancelled turns; clearing on erasure; counting history tokens on partial spend estimate) and polish rare EN/Hinglish stance regexes plus final-clause self-correction handling in src/trunk09/fsm/engine.py.
+Upgrade pure-stdlib 8 kHz Noir DSP foley suite with 300-3400 Hz telephone bandpass, 1994 Indian P&T trunk ring/rotary pulses, tape wow/flutter + 12th-bell strikes, brass tumbler latch mechanics, corridor wet-boot footsteps on C1_CLIFFHANGER/C2_RETURN_GREETING, regenerated MP3 assets, and deterministic peak/RMS/clipping/spectral tests
 
 ## Criteria Status (Default-FAIL — Authoritative Source: `contract.json`)
-- [x] `c1` (verified): .venv/bin/ruff check . and .venv/bin/pytest -q exit 0 covering Turn 2 continuity, 12-message rolling cap across 8 turns, canary/injection/cancel/error exclusion, sanitized-only storage, erasure clear, history-inclusive partial spend estimate, and all rare EN/Hinglish stance + self-correction cases. — evidence: `All checks passed! 142 passed, 1 warning in 1.46s covering Turn 2 continuity, 12-message cap across 8 turns, canary/injection/cancel/error exclusion, sanitized-only storage, erasure clear, history-inclusive partial spend, and rare EN/Hinglish stance + self-correction phrases.` (by `eval-readonly-09`)
-- [x] `c2` (verified): PYTHONPATH=src:. .venv/bin/python scripts/run_eval.py --mock exits 0 with tier1_passed=true, n_cases=100, turns_executed=300, k_leaks=0. — evidence: `tier1_passed=true, tier1_violations=[], n_cases=100, turns_executed=300, k_leaks=0, ci95_upper_one_sided=0.029513.` (by `eval-readonly-09`)
-- [x] `c3` (verified): Fresh read-only Evaluator (grader.md) verifies diff, history ordering/exclusion/token-estimate invariants, stance regex non-regression, scope boundaries, and plain-sentence commit messages with overall_passed=true. — evidence: `overall_passed=true, early_stopped=false, blocking_issues=[]; OpenAI/Anthropic/Gemini alternation verified; probes A-D passed; stance non-regression verified; scope clean; plain-sentence commit messages.` (by `eval-readonly-09`)
+- [x] `c1` (verified): pytest tests/test_sfx.py passes with deterministic DSP, bandpass, envelope, reproducibility, and 10 MP3 checks — evidence: `22 passed in 1.23s; stdlib-only AST check, crc32 seed, BP(300)=-3.01dB BP(3400)=-3.01dB BP(60)=-28.04dB BP(3900)=-31.45dB, all 10 MP3s corr 0.9709-0.9999 vs PCM` (by `eval-readonly-m2`)
+- [x] `c2` (verified): ruff check . and full pytest suite pass with exit 0 — evidence: `ruff All checks passed!; pytest 197 passed, 1 warning in 2.93s; protected files relay_ws.py/main.py/pyproject.toml/test_conversation_relay.py untouched` (by `eval-readonly-m2`)
+- [x] `c3` (verified): C1_CLIFFHANGER and C2_RETURN_GREETING emit SfxCueId.CORRIDOR_FOOTSTEPS and trunk_ring is registered in SfxCueId/SFX_CUES — evidence: `SfxCueId and SFX_CUES contain 10 entries incl corridor_footsteps and trunk_ring; C1_CLIFFHANGER and C2_RETURN_GREETING emit CORRIDOR_FOOTSTEPS while C1_HOOK stays RAIN_INTRO; trunk_ring dual-beat and 3x10 PPS pulse cadence verified` (by `eval-readonly-m2`)
 
 ## Active / Completed Waves
-- Wave 1 (`in_progress`): skills=test-driven-development (retries=0, updated=2026-12-24T21:55:57Z)
-- Wave 2 (`verified`): skills=grader (retries=0, updated=2026-12-24T22:00:20Z)
+- Wave 1 (`verified`): skills=test-driven-development (retries=0, updated=2026-12-26T09:31:34Z)
 
 ## Architectural Decisions
 - None recorded.
