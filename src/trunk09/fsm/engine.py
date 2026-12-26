@@ -400,6 +400,26 @@ class MysteryStateMachine:
             return self._reset_transition(state, time_remaining_sec)
 
         if cleaned.endswith("#"):
+            # Closed or already-unlocked states must never rewind or inflate trust/tension.
+            if state.ending_reached is not None or state.current_node in _LOW_SENSITIVITY_NODES:
+                return FSMTransition(
+                    next_state=state,
+                    prompt_payload=self.build_prompt_payload(state, None, time_remaining_sec),
+                    sfx_cue=SfxCueId.LINE_STATIC,
+                    direct_utterance="Case File #047 is already closed. Press star zero anytime to start over.",
+                    should_persist=False,
+                )
+            if (
+                state.current_node == NodeId.C3_FINAL_CHOICE
+                or state.choices_flags.get("vault_unlocked") is True
+            ):
+                return FSMTransition(
+                    next_state=state,
+                    prompt_payload=self.build_prompt_payload(state, None, time_remaining_sec),
+                    sfx_cue=SfxCueId.RELAY_CLICK,
+                    direct_utterance="Vault 09 is already open. Tell me what we do with the manifest.",
+                    should_persist=False,
+                )
             # Gate Vault 09 unlock to Call #3 / C3_VAULT_ENTRY and cap wrong guesses per call (L-4).
             if state.call_count < 3 and state.current_node != NodeId.C3_VAULT_ENTRY:
                 return FSMTransition(

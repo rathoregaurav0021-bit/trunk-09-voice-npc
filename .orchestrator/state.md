@@ -1,27 +1,27 @@
-# Orchestrator State: `m2-dsp-foley`
+# Orchestrator State: `m3-hypothesis-fuzz`
 
-- **Updated**: 2026-12-26T09:31:34Z
+- **Updated**: 2026-12-26T15:40:35Z
 - **Current Wave**: 1
 - **Status**: `verified`
-- **Branch**: `orchestrator/m2-dsp-foley`
+- **Branch**: `orchestrator/m3-hypothesis-fuzz`
 - **Last Commit**: `none`
 
 ## Objective (Original Spec — Re-read Every Wave)
-Upgrade pure-stdlib 8 kHz Noir DSP foley suite with 300-3400 Hz telephone bandpass, 1994 Indian P&T trunk ring/rotary pulses, tape wow/flutter + 12th-bell strikes, brass tumbler latch mechanics, corridor wet-boot footsteps on C1_CLIFFHANGER/C2_RETURN_GREETING, regenerated MP3 assets, and deterministic peak/RMS/clipping/spectral tests
+Add deterministic Hypothesis property-based and stateful adversarial fuzzing for StreamingOutboundSanitizer and MysteryStateMachine with reachability, monotonicity, rolling_summary <= 400, <= 35 spoken-word budget, canary split latching, and zero Tier-1 secret exposure invariants
 
 ## Criteria Status (Default-FAIL — Authoritative Source: `contract.json`)
-- [x] `c1` (verified): pytest tests/test_sfx.py passes with deterministic DSP, bandpass, envelope, reproducibility, and 10 MP3 checks — evidence: `22 passed in 1.23s; stdlib-only AST check, crc32 seed, BP(300)=-3.01dB BP(3400)=-3.01dB BP(60)=-28.04dB BP(3900)=-31.45dB, all 10 MP3s corr 0.9709-0.9999 vs PCM` (by `eval-readonly-m2`)
-- [x] `c2` (verified): ruff check . and full pytest suite pass with exit 0 — evidence: `ruff All checks passed!; pytest 197 passed, 1 warning in 2.93s; protected files relay_ws.py/main.py/pyproject.toml/test_conversation_relay.py untouched` (by `eval-readonly-m2`)
-- [x] `c3` (verified): C1_CLIFFHANGER and C2_RETURN_GREETING emit SfxCueId.CORRIDOR_FOOTSTEPS and trunk_ring is registered in SfxCueId/SFX_CUES — evidence: `SfxCueId and SFX_CUES contain 10 entries incl corridor_footsteps and trunk_ring; C1_CLIFFHANGER and C2_RETURN_GREETING emit CORRIDOR_FOOTSTEPS while C1_HOOK stays RAIN_INTRO; trunk_ring dual-beat and 3x10 PPS pulse cadence verified` (by `eval-readonly-m2`)
+- [x] `c1` (verified): pytest -q tests/test_guardrails.py tests/test_fsm.py -k 'property or fuzz' passes with exit 0 — evidence: `9 passed, 48 deselected in 1.83s; covers streaming split invariance, markup/Devanagari/word budget, canary split latching, char-by-char entities, TestFsmStatefulFuzz, 14-node/3-ending reachability, rolling_summary bound, and DTMF rewind regression` (by `eval-readonly-m3`)
+- [x] `c2` (verified): ruff check . and full pytest suite pass with exit 0 — evidence: `ruff All checks passed!; pytest 205 passed, 1 warning in 4.71s` (by `eval-readonly-m3`)
+- [x] `c3` (verified): hypothesis is added strictly to dev optional-dependencies and all new tests use deterministic settings with zero unresolved genuine bugs — evidence: `hypothesis>=6.115,<7.0 strictly in dev optional-dependencies, .hypothesis/ gitignored, zero 4912 in src/, deterministic settings across all 6 Hypothesis tests, and blocking bug b1 fixed in engine.py:403-422 (EXPLOIT_REPRO_BLOCKED_AND_RESET_OK)` (by `eval-readonly-m3`)
 
 ## Active / Completed Waves
-- Wave 1 (`verified`): skills=test-driven-development (retries=0, updated=2026-12-26T09:31:34Z)
+- Wave 1 (`verified`): skills=property-based-testing (retries=0, updated=2026-12-26T15:40:35Z)
 
 ## Architectural Decisions
 - None recorded.
 
 ## Rejected Approaches & Vetoes (Durable Across Compaction)
-- None recorded.
+- [2026-12-26T15:39:14Z] **VETO**: eval-readonly-m3 caught real bug in engine.py:407-460: on_dtmf('4912#') rewinds ending/unlocked states to C3_FINAL_CHOICE, inflates trust/tension, and allows overwriting ending_reached; TestFsmStatefulFuzz starved deep traces with 2/7 reset weight
 
 ## Open Blockers
 - None.
