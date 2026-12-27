@@ -26,7 +26,11 @@ from trunk09.types import (
     SessionId,
 )
 
-_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "migrations" / "001_init.sql"
+_MIGRATIONS_DIR = Path(__file__).resolve().parents[3] / "migrations"
+_MIGRATION_PATHS = (
+    _MIGRATIONS_DIR / "001_init.sql",
+    _MIGRATIONS_DIR / "002_authored_endings.sql",
+)
 _PURGE_EXPIRED_QUERIES = (
     "DELETE FROM caller_state WHERE ctid IN "
     "(SELECT ctid FROM caller_state WHERE expires_at < now() LIMIT 1000)",
@@ -72,13 +76,15 @@ class PostgresStore:
                 statement_cache_size=0,  # Required for Neon PgBouncer transaction mode
                 ssl="require",
             )
-            if run_migrations and _MIGRATION_PATH.exists():
-                sql = _MIGRATION_PATH.read_text(encoding="utf-8")
+            if run_migrations:
                 async with self._pool.acquire() as conn:
                     locked = await conn.fetchval("SELECT pg_try_advisory_lock(904709)")
                     if locked:
                         try:
-                            await conn.execute(sql)
+                            for migration_path in _MIGRATION_PATHS:
+                                if migration_path.exists():
+                                    sql = migration_path.read_text(encoding="utf-8")
+                                    await conn.execute(sql)
                         finally:
                             await conn.execute("SELECT pg_advisory_unlock(904709)")
             return True
@@ -124,16 +130,24 @@ class PostgresStore:
             flags = row["choices_flags"]
             if isinstance(flags, str):
                 flags = json.loads(flags)
+            ending = EndingId(row["ending_reached"]) if row["ending_reached"] else None
+            raw_node = row["current_node"]
+            if raw_node == "C3_ENDING_OTHER":
+                raw_node = (
+                    NodeId.C3_ENDING_BETRAYAL.value
+                    if ending is EndingId.BETRAYAL
+                    else NodeId.C3_ENDING_COVERUP.value
+                )
             return CallerState(
                 caller_hash=row["caller_hash"],
                 call_count=row["call_count"],
-                current_node=NodeId(row["current_node"]),
+                current_node=NodeId(raw_node),
                 trust_level=row["trust_level"],
                 tension_level=row["tension_level"],
                 unlocked_clues=tuple(ClueId(c) for c in row["unlocked_clues"]),
                 choices_flags=dict(flags or {}),
                 rolling_summary=row["rolling_summary"],
-                ending_reached=EndingId(row["ending_reached"]) if row["ending_reached"] else None,
+                ending_reached=ending,
                 preferred_lang=LanguageMode(row["preferred_lang"]),
             )
         except (OSError, TimeoutError, asyncpg.PostgresError):

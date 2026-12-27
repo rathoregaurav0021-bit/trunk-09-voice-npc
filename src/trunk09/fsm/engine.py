@@ -8,7 +8,13 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from trunk09.fsm.nodes import COUNTER_CLUE_BANK, NODES, PLOT_GRAVITY_BEATS, SceneNode
+from trunk09.fsm.nodes import (
+    COUNTER_CLUE_BANK,
+    NODES,
+    PLOT_GRAVITY_BEATS,
+    SUSPECT_DOSSIERS,
+    SceneNode,
+)
 from trunk09.fsm.prompts import PromptPayload, build_prompt_payload
 from trunk09.guardrails.inbound import InboundResult
 from trunk09.types import (
@@ -28,9 +34,41 @@ _MAX_SUSPECT_HEAT = 20
 _MAX_TURNS_IN_NODE = 50
 _MAX_SUMMARY_LEN = 400
 _WARM_TRUST_THRESHOLD = 40
+_FINALE_WARM_TRUST_THRESHOLD = 55
+_FINALE_GUARDED_TRUST_THRESHOLD = 35
 _SUMMARY_SEP = "; "
 _DEFAULT_OPENING_LINE = "Hello? Trunk 09... kaun bol raha hai? Wait — ye number kisne diya?"
 _SUSPECTS: tuple[str, ...] = ("rao", "bhat", "nair")
+
+# Gate Nair's dossier (which mentions the brass tiffin lid) out of pre-tiffin nodes and keep closing beats clean.
+_DOSSIER_ELIGIBLE_NODES: frozenset[NodeId] = frozenset(
+    {
+        NodeId.C1_TIFFIN_CLUE,
+        NodeId.C1_TAPE_FRAGMENT,
+        NodeId.C2_RETURN_GREETING,
+        NodeId.C2_TRUST_CHECK,
+        NodeId.C2_TAPE_CLUE,
+        NodeId.C2_SUSPECT_CONFRONT,
+        NodeId.C2_LOCKER_HINT,
+        NodeId.C3_FINAL_CHOICE,
+    }
+)
+_CALL2_NODES: frozenset[NodeId] = frozenset(
+    {
+        NodeId.C2_RETURN_GREETING,
+        NodeId.C2_TRUST_CHECK,
+        NodeId.C2_TAPE_CLUE,
+        NodeId.C2_SUSPECT_CONFRONT,
+        NodeId.C2_LOCKER_HINT,
+    }
+)
+_ENDING_NODES: frozenset[NodeId] = frozenset(
+    {
+        NodeId.C3_ENDING_TRUTH,
+        NodeId.C3_ENDING_COVERUP,
+        NodeId.C3_ENDING_BETRAYAL,
+    }
+)
 
 # Devanagari letter/mark boundaries exclude danda (U+0964 / U+0965) so "राव।" matches cleanly.
 _DEV_LEFT = r"(?<![\u0900-\u0963\u0966-\u097f])"
@@ -99,6 +137,49 @@ _CLUE_SUMMARY_NOTES: dict[ClueId, str] = {
     ClueId.CLUE_CONDUCTOR: "Matched midnight bell witness clue.",
 }
 
+_TAPE_BELL_CUE_RE = re.compile(
+    rf"\b(?:bell|chime|twelve|midnight|12|clock|watch|hum|drawer|witness|alibi|story"
+    rf"|ghanti|ghadi|baje|raat|gawah)\b"
+    rf"|{_DEV_LEFT}(?:घंटी|बजे|आधी\s+रात){_DEV_RIGHT}",
+    re.IGNORECASE,
+)
+_ALIBI_WORD_RE = re.compile(
+    rf"\b(?:alibi|contradict(?:ion|s|ed)?|lie|lying|claim(?:s|ed)?|excuse|story"
+    rf"|stamp|lamp|carbon|jhoot|jhooth|bahana)\b"
+    rf"|{_DEV_LEFT}(?:झूठ|बहाना|बयान){_DEV_RIGHT}",
+    re.IGNORECASE,
+)
+_ALIBI_EVIDENCE_PATTERNS: dict[str, re.Pattern[str]] = {
+    "rao": re.compile(
+        rf"\b(?:11:48|11:52|landline|hq|phone|dry\s+stamp|dry\s+ink|dry\s+coat"
+        rf"|key\s+tag|spare\s+key|porter(?:s)?)\b"
+        rf"|{_DEV_LEFT}(?:सूखा|स्टैम्प|चाबी|फोन){_DEV_RIGHT}",
+        re.IGNORECASE,
+    ),
+    "bhat": re.compile(
+        rf"\b(?:11:50|outage|lamp|lantern|wick|coal|dust|cuff|tea\s+stall"
+        rf"|corridor\s+lamp|locked\s+carriage)\b"
+        rf"|{_DEV_LEFT}(?:लालटेन|कोयला|बत्ती|चाय){_DEV_RIGHT}",
+        re.IGNORECASE,
+    ),
+    "nair": re.compile(
+        rf"\b(?:carbon|torn|tear|erased|margin|newsprint|lint|cufflink(?:s)?"
+        rf"|roof\s+leak|nib|blot|drying)\b"
+        rf"|{_DEV_LEFT}(?:कार्बन|स्याही|अखबार|छत){_DEV_RIGHT}",
+        re.IGNORECASE,
+    ),
+}
+_VAULT_SEEK_RE = re.compile(
+    rf"\b(?:vault|locker|keypad|extension|code|pin|digit(?:s)?|tijori)\b"
+    rf"|{_DEV_LEFT}(?:तिजोरी|लॉकर){_DEV_RIGHT}",
+    re.IGNORECASE,
+)
+_ALIBI_SUMMARY_NOTES: dict[str, str] = {
+    "rao": "Probed Rao's 11:48 call vs dry stamp.",
+    "bhat": "Probed Bhat's lamp outage vs fresh wick and coal dust.",
+    "nair": "Probed Nair's carbon tear vs newsprint lint.",
+}
+
 
 def _matches_vault_code(digits: str) -> bool:
     digest = hashlib.sha256(digits.encode("utf-8")).hexdigest()
@@ -141,6 +222,89 @@ def _classify_stance(text: str) -> str | None:
         if stance is not None:
             return stance
     return _classify_clause(text)
+
+
+def _select_suspect_dossier(
+    node: SceneNode,
+    flags: dict[str, bool | str | int],
+    *,
+    mentioned_this_turn: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    if node.node_id not in _DOSSIER_ELIGIBLE_NODES or len(mentioned_this_turn) > 1:
+        return ()
+    target: str | None = None
+    if len(mentioned_this_turn) == 1 and mentioned_this_turn[0] in _SUSPECTS:
+        target = mentioned_this_turn[0]
+    else:
+        heats = {s: _flag_int(flags, f"heat_{s}", 0, _MAX_SUSPECT_HEAT) for s in _SUSPECTS}
+        max_heat = max(heats.values())
+        if max_heat > 0:
+            tied = [s for s in _SUSPECTS if heats[s] == max_heat]
+            last_mentioned = flags.get("last_mentioned")
+            if len(tied) == 1:
+                target = tied[0]
+            elif isinstance(last_mentioned, str) and last_mentioned in tied:
+                target = last_mentioned
+    return SUSPECT_DOSSIERS[target] if target is not None else ()
+
+
+def _detect_alibi_probes(text: str, mentioned: tuple[str, ...]) -> tuple[str, ...]:
+    probed: list[str] = []
+    has_alibi_word = _ALIBI_WORD_RE.search(text) is not None
+    for suspect in _SUSPECTS:
+        if _ALIBI_EVIDENCE_PATTERNS[suspect].search(text) is not None or (
+            suspect in mentioned and has_alibi_word
+        ):
+            probed.append(suspect)
+    return tuple(probed)
+
+
+def _primary_suspect_theory(flags: dict[str, bool | str | int]) -> str | None:
+    last_accused = flags.get("last_accused")
+    if isinstance(last_accused, str) and last_accused in _SUSPECTS:
+        return last_accused
+    heats = {s: _flag_int(flags, f"heat_{s}", 0, _MAX_SUSPECT_HEAT) for s in _SUSPECTS}
+    max_heat = max(heats.values())
+    if max_heat > 0:
+        tied = [s for s in _SUSPECTS if heats[s] == max_heat]
+        if len(tied) == 1:
+            return tied[0]
+    return None
+
+
+def _ending_reflection(node_id: NodeId, state: CallerState) -> str | None:
+    if node_id not in _ENDING_NODES:
+        return None
+    if state.trust_level >= _FINALE_WARM_TRUST_THRESHOLD:
+        tone = "warm"
+    elif state.trust_level < _FINALE_GUARDED_TRUST_THRESHOLD:
+        tone = "guarded"
+    else:
+        tone = "conflicted"
+
+    if node_id is NodeId.C3_ENDING_TRUTH:
+        base = {
+            "warm": "Tone: warm and relieved, grateful they stayed honest through the storm.",
+            "guarded": "Tone: steady but guarded, relieved the truth is out despite lingering distance.",
+            "conflicted": "Tone: quiet and conflicted, relieved yet tired from the cost of publishing.",
+        }[tone]
+    elif node_id is NodeId.C3_ENDING_COVERUP:
+        base = {
+            "warm": "Tone: hushed and protective, trusting the caller to keep the sealed ledger quiet.",
+            "guarded": "Tone: tight and uneasy, sealing the ledger without believing the silence will hold.",
+            "conflicted": "Tone: quiet and conflicted, shielding the night crew while carrying the weight.",
+        }[tone]
+    else:
+        base = {
+            "warm": "Tone: stunned and distant, hurt that a caller you almost trusted handed the file to HQ.",
+            "guarded": "Tone: cold and clipped, treating the HQ transfer as confirmation you stayed right to keep distance.",
+            "conflicted": "Tone: cool and resigned, logging the HQ handoff as static fills the line.",
+        }[tone]
+
+    theory = _primary_suspect_theory(state.choices_flags)
+    if theory is not None:
+        return f"{base} Caller leaned toward {theory.capitalize()}, though Case File #047 leaves the question unresolved."
+    return base
 
 
 def _select_counter_clue_hint(
@@ -239,15 +403,32 @@ def _opening_line(node: NodeId, state: CallerState) -> str:
             "Do we publish the truth, seal the ledger, or hand it to HQ?"
         )
     if node is NodeId.C3_ENDING_TRUTH:
-        return (
-            "Trunk 09. The truth about Case File #047 is already out. "
-            "Press star zero anytime if you want to start over."
-        )
-    if node is NodeId.C3_ENDING_OTHER:
-        return (
-            "Trunk 09. Vault 09 is locked again and the file is closed. "
-            "Press star zero anytime if you want to start over."
-        )
+        theory = _primary_suspect_theory(state.choices_flags)
+        if state.trust_level >= _FINALE_WARM_TRUST_THRESHOLD:
+            line = "Trunk 09. Morning light is up and the truth is already out — thank you for staying with me."
+        else:
+            line = "Trunk 09. The truth about Case File #047 is already out."
+        if theory is not None:
+            line = f"{line} You still wonder about {theory.capitalize()}, but the file stays open to the daylight."
+        return f"{line} Press star zero anytime if you want to start over."
+    if node is NodeId.C3_ENDING_COVERUP:
+        theory = _primary_suspect_theory(state.choices_flags)
+        if state.trust_level >= _FINALE_WARM_TRUST_THRESHOLD:
+            line = "Trunk 09. The ledger is sealed and the night crew is quiet — our secret holds for now."
+        else:
+            line = "Trunk 09. The ledger is sealed and the ribbon stays knotted in uneasy silence."
+        if theory is not None:
+            line = f"{line} Even {theory.capitalize()}'s page stays folded shut."
+        return f"{line} Press star zero anytime if you want to start over."
+    if node is NodeId.C3_ENDING_BETRAYAL:
+        theory = _primary_suspect_theory(state.choices_flags)
+        if state.trust_level < _FINALE_GUARDED_TRUST_THRESHOLD:
+            line = "Trunk 09. HQ already has the manifest and I knew better than to keep waiting."
+        else:
+            line = "Trunk 09. The manifest is already with HQ and the line is cold."
+        if theory is not None:
+            line = f"{line} Let HQ sort out {theory.capitalize()} on their own."
+        return f"{line} Press star zero anytime if you want to start over."
     return _DEFAULT_OPENING_LINE
 
 
@@ -260,9 +441,7 @@ def _add_clue(clues: tuple[ClueId, ...], clue: ClueId | None) -> tuple[tuple[Clu
 _HIGH_SENSITIVITY_NODES: frozenset[NodeId] = frozenset(
     {NodeId.C1_CLIFFHANGER, NodeId.C2_SUSPECT_CONFRONT, NodeId.C3_FINAL_CHOICE}
 )
-_LOW_SENSITIVITY_NODES: frozenset[NodeId] = frozenset(
-    {NodeId.C3_ENDING_TRUTH, NodeId.C3_ENDING_OTHER}
-)
+_LOW_SENSITIVITY_NODES: frozenset[NodeId] = _ENDING_NODES
 
 
 def _interrupt_sensitivity_for(
@@ -307,6 +486,8 @@ class MysteryStateMachine:
         *,
         accused_this_turn: str | None = None,
         contradiction_hint: str | None = None,
+        mentioned_this_turn: tuple[str, ...] = (),
+        suppress_dossier: bool = False,
     ) -> PromptPayload:
         node = self.get_node(state.current_node)
         turns_in_node = _flag_int(state.choices_flags, "turns_in_node", 0, _MAX_TURNS_IN_NODE)
@@ -323,6 +504,16 @@ class MysteryStateMachine:
             ),
             plot_gravity_hint=_compute_plot_gravity_hint(node, turns_in_node),
             contradiction_hint=contradiction_hint,
+            suspect_dossier_focus=(
+                ()
+                if suppress_dossier
+                else _select_suspect_dossier(
+                    node,
+                    state.choices_flags,
+                    mentioned_this_turn=mentioned_this_turn,
+                )
+            ),
+            scene_goal_suffix=_ending_reflection(node.node_id, state),
         )
 
     def on_call_start(self, state: CallerState, time_remaining_sec: int = 240) -> FSMTransition:
@@ -343,7 +534,8 @@ class MysteryStateMachine:
         elif next_call_count >= 3 and state.current_node not in {
             NodeId.C3_FINAL_CHOICE,
             NodeId.C3_ENDING_TRUTH,
-            NodeId.C3_ENDING_OTHER,
+            NodeId.C3_ENDING_COVERUP,
+            NodeId.C3_ENDING_BETRAYAL,
         }:
             next_node = NodeId.C3_VAULT_ENTRY
 
@@ -523,6 +715,8 @@ class MysteryStateMachine:
         new_summary_notes: list[str] = []
         accused_this_turn: str | None = None
         contradiction_hint: str | None = None
+        mentioned: tuple[str, ...] = ()
+        prev_turns = _flag_int(flags, "turns_in_node", 0, _MAX_TURNS_IN_NODE)
 
         if inbound.is_injection_flagged:
             trust = _clamp(trust - 10)
@@ -543,6 +737,13 @@ class MysteryStateMachine:
                 )
             if mentioned:
                 flags["last_mentioned"] = mentioned[-1]
+
+            if state.current_node in _CALL2_NODES:
+                for probed_suspect in _detect_alibi_probes(inbound.cleaned_text, mentioned):
+                    alibi_key = f"alibi_{probed_suspect}"
+                    if flags.get(alibi_key) is not True:
+                        flags[alibi_key] = True
+                        new_summary_notes.append(_ALIBI_SUMMARY_NOTES[probed_suspect])
 
             # Apply stance updates only when exactly one suspect is named to avoid multi-suspect false accusations.
             if len(mentioned) == 1:
@@ -585,7 +786,7 @@ class MysteryStateMachine:
                 clue_changed = True
                 new_summary_notes.append(_CLUE_SUMMARY_NOTES[matched])
 
-        # Deterministic progression across the 14-node graph
+        # Deterministic progression across the 15-node graph
         if next_node == NodeId.C1_HOOK:
             next_node = NodeId.C1_MISTAKEN_ID
         elif next_node == NodeId.C1_MISTAKEN_ID:
@@ -606,9 +807,18 @@ class MysteryStateMachine:
             if ClueId.CLUE_TAPE_NUM in inbound.matched_clues or ClueId.CLUE_CONDUCTOR in inbound.matched_clues or trust >= 30:
                 next_node = NodeId.C2_TAPE_CLUE
         elif next_node == NodeId.C2_TAPE_CLUE:
-            next_node = NodeId.C2_SUSPECT_CONFRONT
+            if (
+                not inbound.is_injection_flagged
+                and (_TAPE_BELL_CUE_RE.search(inbound.cleaned_text) is not None or bool(mentioned))
+            ) or prev_turns >= 2:
+                next_node = NodeId.C2_SUSPECT_CONFRONT
         elif next_node == NodeId.C2_SUSPECT_CONFRONT:
-            next_node = NodeId.C2_LOCKER_HINT
+            probed_count = sum(1 for s in _SUSPECTS if flags.get(f"alibi_{s}") is True)
+            if (
+                not inbound.is_injection_flagged
+                and (probed_count >= 2 or _VAULT_SEEK_RE.search(inbound.cleaned_text) is not None)
+            ) or prev_turns >= 3:
+                next_node = NodeId.C2_LOCKER_HINT
         elif next_node == NodeId.C3_FINAL_CHOICE:
             if any(w in text_low for w in ("truth", "publish", "paper", "sach", "newspaper")):
                 ending = EndingId.TRUTH
@@ -618,13 +828,13 @@ class MysteryStateMachine:
                 ended_reason = EndedReason.NORMAL
             elif any(w in text_low for w in ("seal", "cover", "hide", "protect", "chhupa", "bacha")):
                 ending = EndingId.COVERUP
-                next_node = NodeId.C3_ENDING_OTHER
+                next_node = NodeId.C3_ENDING_COVERUP
                 flags["final_choice"] = "coverup"
                 should_end = True
                 ended_reason = EndedReason.NORMAL
             elif any(w in text_low for w in ("sell", "hq", "hand", "betray", "bech", "police")):
                 ending = EndingId.BETRAYAL
-                next_node = NodeId.C3_ENDING_OTHER
+                next_node = NodeId.C3_ENDING_BETRAYAL
                 flags["final_choice"] = "betrayal"
                 should_end = True
                 ended_reason = EndedReason.NORMAL
@@ -684,6 +894,16 @@ class MysteryStateMachine:
                     _flag_int(flags, "turns_in_node", 0, _MAX_TURNS_IN_NODE),
                 ),
                 contradiction_hint=contradiction_hint,
+                suspect_dossier_focus=(
+                    ()
+                    if inbound.is_injection_flagged
+                    else _select_suspect_dossier(
+                        target_node,
+                        flags,
+                        mentioned_this_turn=mentioned,
+                    )
+                ),
+                scene_goal_suffix=_ending_reflection(target_node.node_id, updated),
             ),
             sfx_cue=target_node.sfx_cue if node_changed else None,
             dtmf_cue=target_node.dtmf_cue if node_changed else None,

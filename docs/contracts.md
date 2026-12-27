@@ -39,7 +39,7 @@ src/trunk09/
 │   └── memory.py      # Ephemeral bounded in-memory store (fallback / tests)
 ├── fsm/
 │   ├── __init__.py
-│   ├── nodes.py       # 14 NodeIds, positive-only scene definitions (zero forbidden_topics)
+│   ├── nodes.py       # 15 NodeIds, positive-only scene definitions (zero forbidden_topics)
 │   ├── prompts.py     # Positive-Only Prompt JSON serializer (extra="forbid")
 │   └── engine.py      # MysteryStateMachine (DTMF 4912# / *0, fuzzy triggers, trust/tension)
 ├── guardrails/
@@ -91,10 +91,10 @@ Key `AppSettings` fields (`pydantic-settings`, frozen, `env_file=".env"`, `extra
 ## 3. Shared Types & Error Contract
 
 - **Branded IDs**: `CallerHash`, `CallSidHash` (64-char lowercase hex HMAC-SHA256), `SessionId`, `Jti` (UUIDv4).
-- **14 `NodeId` values** (*Case File #047*):
+- **15 `NodeId` values** (*Case File #047*):
   - Call 1 (5): `C1_HOOK`, `C1_MISTAKEN_ID`, `C1_TIFFIN_CLUE`, `C1_TAPE_FRAGMENT`, `C1_CLIFFHANGER`
   - Call 2 (5): `C2_RETURN_GREETING`, `C2_TRUST_CHECK`, `C2_TAPE_CLUE`, `C2_SUSPECT_CONFRONT`, `C2_LOCKER_HINT`
-  - Call 3 (4): `C3_VAULT_ENTRY`, `C3_FINAL_CHOICE`, `C3_ENDING_TRUTH`, `C3_ENDING_OTHER` (covers `ENDING_COVERUP` & `ENDING_BETRAYAL` via `ending_reached`)
+  - Call 3 (5): `C3_VAULT_ENTRY`, `C3_FINAL_CHOICE`, `C3_ENDING_TRUTH`, `C3_ENDING_COVERUP`, `C3_ENDING_BETRAYAL`
 - **`ClueId`**: `CLUE_TIFFIN`, `CLUE_TAPE_NUM`, `CLUE_TIMETABLE`, `CLUE_CONDUCTOR`.
 - **`SfxCueId`** (8 stingers): `disclosure_en_hi`, `rain_intro`, `relay_click`, `paper_rustle`, `line_static`, `vault_chime`, `tape_stinger`, `battery_warning`.
 - **`ProviderKind`**: `openai`, `google_gemini`, `anthropic`, `openai_compatible`.
@@ -135,8 +135,8 @@ Key `AppSettings` fields (`pydantic-settings`, frozen, `env_file=".env"`, `extra
 
 - **Inbound (`< 20 ms`)**: strip invisible Unicode (`U+200B–U+200F`, `U+202A–U+202E`, `U+2060–U+206F`, `U+FEFF`, `U+E0000–U+E007F`), Devanagari `NFC` + nukta folding, EN/HI injection regex flag, bilingual erasure detector (`"delete my file"`, `"erase my file"`, `"meri file mita do"`, `"mera record mita do"`), `rapidfuzz.fuzz.token_set_ratio >= 80` clue matching.
 - **Outbound (`< 2 ms`)**: exact-canary `CRITICAL_PROMPT_BUG` tripwire → returns `UNIFORM_BUG_FALLBACK` (identical string for every hit — zero differential oracle!); strips SSML/XML/HTML/URLs/`[neutral]`/non-allowlisted `[...]`; enforces `<= 35` words per turn.
-- **Positive-Only `PromptPayload`**: `extra="forbid"` on `PromptPayload`, `SceneContext`, and `MemoryContext`; contains `allowed_facts[]` ONLY; ZERO `forbidden_topics[]`, ZERO locked clues/PIN (`4912`) across all 14 `NodeId` payloads.
-- **Postgres DDL (`migrations/001_init.sql`)**: `caller_state`, `call_metrics`, and `jwt_nonces` with exact `CHECK` constraints, `expires_at` 30-day TTL index, and `PRIMARY KEY (jti)`.
+- **Positive-Only `PromptPayload`**: `extra="forbid"` on `PromptPayload`, `SceneContext`, and `MemoryContext`; contains `allowed_facts[]` ONLY (plus balanced `suspect_dossier_focus[]` when a single suspect is interrogated post-tiffin); ZERO `forbidden_topics[]`, ZERO locked clues/PIN (`4912`) across all 15 `NodeId` payloads.
+- **Postgres DDL (`migrations/001_init.sql`, `migrations/002_authored_endings.sql`)**: `caller_state`, `call_metrics`, and `jwt_nonces` with exact `CHECK` constraints, `expires_at` 30-day TTL index, and `PRIMARY KEY (jti)`. `002_authored_endings.sql` upgrades legacy `C3_ENDING_OTHER` rows idempotently to `C3_ENDING_COVERUP` / `C3_ENDING_BETRAYAL`.
 
 ---
 
@@ -146,7 +146,7 @@ Key `AppSettings` fields (`pydantic-settings`, frozen, `env_file=".env"`, `extra
 - [x] 60s HS256 JWT (`jti` nonce) bound to `call_sid_hash`; atomic single-use `PRIMARY KEY (jti)` claim on `initial`, bound reconnect check (`1..5`) on `reconnect`.
 - [x] `MAINTENANCE_MODE=true` serves static TwiML with zero DB/LLM spend and closes WS with `1013`.
 - [x] Admission caps enforced: `15` concurrent, `240s` max duration, `5/hr`, `15/day`, `$1.50/day` hard spend breaker.
-- [x] `PromptPayload` contains `allowed_facts[]` ONLY (`extra="forbid"`, zero `forbidden_topics[]`, zero locked clues/PIN across all 14 nodes).
+- [x] `PromptPayload` contains `allowed_facts[]` ONLY (`extra="forbid"`, zero `forbidden_topics[]`, zero locked clues/PIN across all 15 nodes).
 - [x] Outbound sanitizer strips all SSML/XML/HTML/URLs/`[neutral]` and allows ONLY the 8 `EL_V4_TAG_ALLOWLIST` tags.
 - [x] `CRITICAL_PROMPT_BUG` canary tripwire emits `UNIFORM_BUG_FALLBACK` (identical string/behavior — zero differential oracle).
 - [x] All caller keys use `HMAC-SHA256(CALLER_HMAC_PEPPER, canonical_e164)`. Zero raw E.164/CallSid/audio/transcripts logged or stored.

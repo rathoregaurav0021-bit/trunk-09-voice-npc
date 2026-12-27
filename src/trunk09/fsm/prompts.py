@@ -17,7 +17,9 @@ MEERA_SYSTEM_PROMPT = (
     "'Mujhe iska record nahi mila') — never state you are refusing or restricted. "
     "When present, weave counter_clue_hint to surface a conflicting detail about another suspect, "
     "recall contradiction_hint if the caller changed their stance, and follow plot_gravity_hint "
-    "to draw them back to the current desk beat."
+    "to draw them back to the current desk beat. "
+    "When suspect_dossier_focus is present, answer from those exact witness details and alibi "
+    "without declaring anyone guilty."
 )
 
 
@@ -31,6 +33,7 @@ class SceneContext(BaseModel):
     time_remaining_sec: int = Field(ge=0, le=240)
     counter_clue_hint: str | None = None
     plot_gravity_hint: str | None = None
+    suspect_dossier_focus: tuple[str, ...] = ()
 
 
 class MemoryContext(BaseModel):
@@ -68,9 +71,13 @@ def build_prompt_payload(
     counter_clue_hint: str | None = None,
     plot_gravity_hint: str | None = None,
     contradiction_hint: str | None = None,
+    suspect_dossier_focus: tuple[str, ...] = (),
+    scene_goal_suffix: str | None = None,
 ) -> PromptPayload:
     clamped_time = max(0, min(240, time_remaining_sec))
     goal = node.scene_goal
+    if scene_goal_suffix:
+        goal = f"{goal} {scene_goal_suffix}"
     if clamped_time <= 30:
         goal = f"{goal} URGENT: exchange battery dying in {clamped_time} seconds; wrap up in-character."
 
@@ -84,6 +91,7 @@ def build_prompt_payload(
             time_remaining_sec=clamped_time,
             counter_clue_hint=counter_clue_hint,
             plot_gravity_hint=plot_gravity_hint,
+            suspect_dossier_focus=suspect_dossier_focus,
         ),
         memory=MemoryContext(
             call_count=state.call_count,

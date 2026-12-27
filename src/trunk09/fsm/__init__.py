@@ -1,4 +1,4 @@
-"""Deterministic positive-only 14-node MysteryStateMachine for TRUNK 09."""
+"""Deterministic positive-only 15-node MysteryStateMachine for TRUNK 09."""
 
 from trunk09.fsm.engine import FSMTransition, MysteryStateMachine
 from trunk09.fsm.nodes import NODES, SceneNode

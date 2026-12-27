@@ -1,4 +1,4 @@
-"""14 positive-only scene nodes for Case File #047 (The Brass Tiffin & the Missing 11:47 Local).
+"""15 positive-only scene nodes for Case File #047 (The Brass Tiffin & the Missing 11:47 Local).
 
 INVARIANTS:
 - Zero `forbidden_topics` fields or negative-constraint entity lists anywhere.
@@ -236,7 +236,7 @@ NODES: dict[NodeId, SceneNode] = {
         sfx_cue=SfxCueId.LINE_STATIC,
         stt_hints=("Vault 09", "keypad", "hash", "extension", "April nine", "twelfth bell", "locker"),
     ),
-    # --- Call #3: Vault 09 (4 nodes) ---
+    # --- Call #3: Vault 09 (5 nodes) ---
     NodeId.C3_VAULT_ENTRY: SceneNode(
         node_id=NodeId.C3_VAULT_ENTRY,
         call_number=3,
@@ -277,17 +277,30 @@ NODES: dict[NodeId, SceneNode] = {
         sfx_cue=SfxCueId.VAULT_CHIME,
         stt_hints=("Case File 047", "truth", "morning paper", "star zero"),
     ),
-    NodeId.C3_ENDING_OTHER: SceneNode(
-        node_id=NodeId.C3_ENDING_OTHER,
+    NodeId.C3_ENDING_COVERUP: SceneNode(
+        node_id=NodeId.C3_ENDING_COVERUP,
         call_number=3,
-        scene_goal="Deliver a bittersweet closing for sealing the ledger or handing the file to HQ.",
+        scene_goal="Deliver the Cover-Up ending quietly as Meera seals the ledger to shield the night crew.",
         allowed_facts=(
-            "The caller chose discretion or betrayal over publishing the manifest.",
-            "Meera locks Vault 09 quietly as dawn static swallows Trunk 09.",
+            "The caller chose to seal the Case File #047 ledger to protect the night-shift crew.",
+            "Meera ties the ribbon shut over the manifest in uneasy silence before closing the switchboard.",
         ),
-        deflection_style="haunted_resigned_hinglish",
+        deflection_style="quiet_protective_hinglish",
+        next_clue_trigger_hint=None,
+        sfx_cue=SfxCueId.PAPER_RUSTLE,
+        stt_hints=("Vault 09", "sealed", "ledger", "night crew", "star zero"),
+    ),
+    NodeId.C3_ENDING_BETRAYAL: SceneNode(
+        node_id=NodeId.C3_ENDING_BETRAYAL,
+        call_number=3,
+        scene_goal="Deliver the Betrayal ending coldly as the manifest goes to HQ and the trunk turns distant.",
+        allowed_facts=(
+            "The caller chose to hand the Case File #047 manifest to HQ instead of publishing or shielding the crew.",
+            "Meera logs the transfer with clipped distance as cold static swallows Trunk 09.",
+        ),
+        deflection_style="cold_distant_hinglish",
         next_clue_trigger_hint=None,
         sfx_cue=SfxCueId.LINE_STATIC,
-        stt_hints=("Vault 09", "sealed", "HQ", "star zero"),
+        stt_hints=("Vault 09", "HQ", "manifest", "transfer", "star zero"),
     ),
 }

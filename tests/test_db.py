@@ -20,12 +20,20 @@ def test_migration_sql_has_tables_indexes_and_checks() -> None:
         "CREATE TABLE IF NOT EXISTS jwt_nonces",
         "jti               UUID PRIMARY KEY",
         "INCLUDE (est_cost_usd)",
-        "C3_ENDING_OTHER",
+        "C3_ENDING_COVERUP",
+        "C3_ENDING_BETRAYAL",
         "idx_caller_state_expires_at",
     ):
         assert token in sql
     # Avoid blank-padded CHAR(64)
     assert "CHAR(64)" not in sql
+
+    mig2 = Path("migrations/002_authored_endings.sql").read_text(encoding="utf-8")
+    assert "UPDATE caller_state" in mig2
+    assert "WHERE current_node = 'C3_ENDING_OTHER'" in mig2
+    assert "DROP CONSTRAINT IF EXISTS caller_state_current_node_check" in mig2
+    assert "'C3_ENDING_COVERUP','C3_ENDING_BETRAYAL'" in mig2
+    assert "'C3_ENDING_OTHER'" not in mig2.split("ADD CONSTRAINT", 1)[1]
 
 
 async def test_in_memory_caller_store_crud_and_erasure() -> None:
@@ -197,3 +205,58 @@ async def test_metrics_store_count_respects_before_bound_and_logs_db_errors() ->
     events = [call.args[0] for call in mock_log.call_args_list]
     assert "db_count_calls_fallback" in events
     assert "db_sum_cost_fallback" in events
+
+
+async def test_postgres_get_maps_legacy_ending_other_rows() -> None:
+    caller = hash_caller(TEST_PEPPER, "+14155550117")
+    rows = iter(
+        [
+            {
+                "caller_hash": str(caller),
+                "call_count": 3,
+                "current_node": "C3_ENDING_OTHER",
+                "trust_level": 45,
+                "tension_level": 50,
+                "unlocked_clues": [],
+                "choices_flags": {},
+                "rolling_summary": "",
+                "ending_reached": "ENDING_BETRAYAL",
+                "preferred_lang": "hinglish",
+            },
+            {
+                "caller_hash": str(caller),
+                "call_count": 3,
+                "current_node": "C3_ENDING_OTHER",
+                "trust_level": 55,
+                "tension_level": 40,
+                "unlocked_clues": [],
+                "choices_flags": {},
+                "rolling_summary": "",
+                "ending_reached": "ENDING_COVERUP",
+                "preferred_lang": "hinglish",
+            },
+        ]
+    )
+
+    class _FakeConn:
+        async def fetchrow(self, *_: object) -> dict[str, object]:
+            return next(rows)
+
+    class _AcquireCtx:
+        async def __aenter__(self) -> _FakeConn:
+            return _FakeConn()
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    class _FakePool:
+        def acquire(self) -> _AcquireCtx:
+            return _AcquireCtx()
+
+    repo = PostgresStore("postgresql://invalid:invalid@127.0.0.1:5432/none")
+    repo._pool = _FakePool()  # type: ignore[assignment]
+
+    betrayal = await repo.get(caller)
+    coverup = await repo.get(caller)
+    assert betrayal is not None and betrayal.current_node is NodeId.C3_ENDING_BETRAYAL
+    assert coverup is not None and coverup.current_node is NodeId.C3_ENDING_COVERUP
