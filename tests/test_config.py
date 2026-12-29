@@ -92,6 +92,16 @@ def test_fallback_chain_rejects_malformed() -> None:
         AppSettings(llm_fallback_chain="openai-gpt-4.1-mini")
 
 
+def test_blank_optional_base_urls_coerce_to_none() -> None:
+    cfg = AppSettings(
+        _env_file=None,
+        openai_base_url="",
+        openai_compat_base_url="   ",
+    )
+    assert cfg.openai_base_url is None
+    assert cfg.openai_compat_base_url is None
+
+
 def test_env_example_has_zero_external_speech_api_keys() -> None:
     content = Path(".env.example").read_text(encoding="utf-8")
     for forbidden in ("SARVAM_API_KEY", "DEEPGRAM_API_KEY", "ELEVENLABS_API_KEY"):

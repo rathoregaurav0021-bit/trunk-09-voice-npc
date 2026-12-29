@@ -90,6 +90,13 @@ class AppSettings(BaseSettings):
     openai_compat_api_key: SecretStr | None = None
     openai_compat_base_url: AnyHttpUrl | None = None
 
+    @field_validator("openai_base_url", "openai_compat_base_url", mode="before")
+    @classmethod
+    def coerce_blank_url_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("public_base_url")
     @classmethod
     def validate_public_base_url(cls, value: str) -> str:
